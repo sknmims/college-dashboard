@@ -1,0 +1,555 @@
+import { readFile, cleanFeed, findCourse, addTo, emptyBatch, newTerm, ORDER, norm, pl, uid } from "./lib/parse.js";
+import * as P from "./lib/plan.js";
+
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const t12 = t => { const h = +t.slice(0, 2); if (look.v.clock === "24") return t; return `${h % 12 || 12}:${t.slice(3)} ${h < 12 ? "am" : "pm"}`; }, t12s = t => t12(t).replace(/ .m$/, "");
+const fmt = (d, o) => P.day(d).toLocaleDateString("en-GB", o), long = d => fmt(d, { weekday: "long", day: "numeric", month: "long" }), short = d => fmt(d, { weekday: "short", day: "numeric", month: "short" });
+const today = () => P.ymd(new Date()), nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const look = window.look;
+const PAPERS = ["#ffd65c", "#8fe0a8", "#8ccbff", "#ffa95c", "#ffa3c4", "#c3b1ff", "#7fe3dc", "#d5d9e0", "#cfe76a", "#ff9c8a", "#b9d3c0", "#e9c3f0"];
+
+/* ---------- storage: one key-value store on this device ---------- */
+const idb = new Promise((ok, no) => { const r = indexedDB.open("college", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const tx = async (mode, f) => { const s = (await idb).transaction("kv", mode).objectStore("kv"), r = f(s); return new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); };
+const S = { batch: null, me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], dir: null, step: 0 };
+const save = (...ks) => { plan = null; return Promise.all(ks.map(k => tx("readwrite", s => s.put(S[k], k)))).catch(e => toast("Couldn't save on this device: " + e.message)); };
+
+/* ---------- what's true right now ---------- */
+let plan = null, view = "today", sel = today(), week0 = null, weekOf = "me", docs = [], access = "";
+const B = () => S.batch, byId = id => id && (B()?.people.find(p => uid(p) === id) || B()?.people.find(p => p.sap === id || p.email === id) || (x => x.length === 1 ? x[0] : null)(B()?.people.filter(p => norm(p.name) === id.split("|")[0]) || [])) || null, me = () => byId(S.me.who);
+const course = id => B().courses.find(c => c.id === id) || { id, name: id, short: id, sessions: [], evaluation: [] };
+const paper = id => PAPERS[Math.max(0, B().courses.findIndex(c => c.id === id)) % PAPERS.length];
+const feedItems = () => (S.feed?.items || []).filter(i => !S.hide.includes(i.key));
+function getPlan() {
+  if (plan) return plan;
+  const f = P.fromFeed(B(), me(), feedItems(), S.extras), list = P.term(B(), me(), { marks: { ...f.marks, ...S.marks }, extras: [...S.extras, ...f.extras], sap: S.sap }), on = {};
+  for (const x of list) (on[x.date] ||= []).push(x);
+  return plan = { list, on };
+}
+const mine = () => { const ids = new Set(P.week(B(), me()).map(c => c.course)); for (const c of B().courses) if (c.kind === "workshop") ids.add(c.id); for (const x of getPlan().list) ids.add(x.course); return B().courses.filter(c => ids.has(c.id)); };
+const held = x => x.date < today() || (x.date === today() && P.mins(x.start) <= nowMin());
+const statsOf = c => P.attendance(getPlan().list.filter(x => x.course === c.id), { planned: c.sessions.length || getPlan().list.filter(x => x.course === c.id && x.status !== "X").length, min: S.me.min || B().term.minAttendance || 80 });
+
+// Everything with a date that isn't a class
+function dated() {
+  const out = [], C = t => findCourse(B().courses, t);
+  // Classes and cancellations normally land in the timetable. If the course is unknown or the time is missing they show here instead, so no mail item gets lost.
+  const placed = i => i.date && C(i.course) && (i.type === "cancelled" || i.type === "class" && i.start);
+  for (const i of feedItems()) if (i.type !== "marks" && !placed(i)) out.push({ date: i.date, start: i.start, end: i.end, title: i.title, sub: [C(i.course)?.name || i.course, i.syllabus, i.max && pl(i.max, "mark"), i.note].filter(Boolean).join(". "), seat: i.room, link: i.link, check: i.check, key: "feed:" + i.key, kind: i.type });
+  for (const c of mine()) for (const d of c.due || []) { const x = getPlan().list.find(y => y.course === c.id && y.n === d.session); if (x) out.push({ date: P.addDays(x.date, d.offset), title: d.name, sub: `${c.name}, around session ${d.session}`, kind: "deadline" }); }
+  for (const e of B().calendar) out.push({ date: e.from, to: e.to, title: e.name, sub: e.to > e.from ? "Until " + short(e.to) : "", kind: e.type });
+  S.tasks.forEach((t, i) => out.push({ date: t.date, title: t.title, sub: "Added by you", key: "task:" + i, kind: "deadline" }));
+  return out.sort((a, b) => a.date.localeCompare(b.date) || (a.start || "").localeCompare(b.start || ""));
+}
+
+/* ---------- drawing bits ---------- */
+// A bus ticket with two punched holes for eyes. Sibling of the Mail dashboard's stamp.
+const ticketSvg = (mood = "idle", box = true) => `<svg viewBox="0 0 64 64" aria-hidden="true">${box ? '<rect width="64" height="64" rx="15"/>' : ""}<g transform="rotate(-8 32 32)"><path fill="#ffd65c" d="M13 17h38a4 4 0 0 1 4 4v6a5 5 0 0 0 0 10v6a4 4 0 0 1-4 4H13a4 4 0 0 1-4-4v-6a5 5 0 0 0 0-10v-6a4 4 0 0 1 4-4z"/><path d="M42 19v26" stroke="#000" stroke-width="2" stroke-dasharray="3 3"/>${[19.5, 31.5].map(x => `<g transform="translate(${x} 31)">${mood === "happy" ? '<path d="M-5 2Q0-6 5 2" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round"/>' : '<rect x="-3" y="-7" width="6" height="14" rx="3"/>'}</g>`).join("")}</g></svg>`;
+const I = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const ICON = {
+  today: I('<path d="M4 7h16v3.5a1.5 1.5 0 0 0 0 3V17H4v-3.5a1.5 1.5 0 0 0 0-3z"/><path d="M14.5 7v10" stroke-dasharray="2 2"/>'), week: I('<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/>'),
+  people: I('<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-4 2.5-6 6-6s6 2 6 6M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3 2.700 3 5.500"/>'), files: I('<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  attendance: I('<circle cx="12" cy="12" r="9"/><path d="M8 12.500l3 3 5-6"/>'), setup: I('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'), find: I('<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/>'),
+  mail: I('<path d="M4 4h16v16H4z" stroke-dasharray="2.500 2.500"/><path d="M9.500 10v4M14.500 10v4"/>'), free: I('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'), rooms: I('<path d="M5 21V4h10v17M15 8h4v13M3 21h18"/><path d="M11.500 12v1"/>'), marks: I('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+  group: I('<circle cx="12" cy="12" r="4"/><path d="M16 8v5.500a2.500 2.500 0 0 0 5 0V12a9 9 0 1 0-3.500 7"/>'), ics: I('<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M8 3v4M16 3v4M12 11v6M9 14h6"/>'), share: I('<path d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>'), links: I('<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>'), add: I('<path d="M12 5v14M5 12h14"/>')
+};
+// Held here because an open sheet can contain it, and the next sheet wipes its contents.
+const toastEl = $("#toast"); let toastT; function toast(m) { const t = toastEl, d = $("#sheet"); (d.open ? d : document.body).append(t); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 4200); }
+const copy = async (t, done) => { try { await navigator.clipboard.writeText(t); toast(done); } catch { toast("Your browser blocked copying. Allow clipboard access for this page."); } };
+const download = (name, text, type = "application/json") => { const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([text], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2e4); };
+
+/* ---------- files ---------- */
+const docName = p => p.split("/").at(-1).replace(/\.\w+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim(), ext = p => /\.(\w+)$/.exec(p)?.[1].toLowerCase() || "";
+const docsFor = (cid, n) => docs.filter(d => d.course === cid && d.sessions.includes(n));
+function useDocs(list) { docs = (list || []).map(d => ({ ...d, course: P.fileCourse(B()?.courses || [], d.p)?.id || "", sessions: /^Course Outlines\//i.test(d.p) ? [] : P.fileSessions(d.p.split("/").at(-1)) })); }
+const FEED_DIR = "College dashboard", FEED_FILE = "mail-feed.json";
+async function scan() {
+  if (!S.dir) return; access = await S.dir.queryPermission({ mode: "read" }); if (access !== "granted") return;
+  const out = [], walk = async (h, pre) => { for await (const [name, e] of h.entries()) { if (/^(\.|~\$|desktop\.ini$)/i.test(name) || !pre && name === FEED_DIR) continue; if (e.kind === "directory") await walk(e, pre + name + "/"); else { const f = await e.getFile(); out.push({ p: pre + name, s: f.size, t: f.lastModified }); } } };
+  try { await walk(S.dir, ""); if (JSON.stringify(out) !== JSON.stringify(S.me.docs)) { S.me.docs = out; await save("me"); } } catch { access = "lost"; }
+  try { const f = await (await (await S.dir.getDirectoryHandle(FEED_DIR)).getFileHandle(FEED_FILE)).getFile(); takeFeed(cleanFeed(JSON.parse(await f.text()))); } catch { /* no feed yet */ }
+  useDocs(S.me.docs);
+}
+function takeFeed(f) {
+  if (S.feed && f.at <= S.feed.at) return false;
+  const had = new Set((S.feed?.items || []).map(i => i.key)); S.me.fresh = f.items.filter(i => !had.has(i.key)).length; S.feed = f; save("feed", "me"); return true;
+}
+async function openDoc(p) {
+  const office = /^(docx?|xlsx?|pptx?)$/.test(ext(p)), web = S.me.odWeb && S.me.odWeb.split("/").map((x, i) => i < 3 ? x : encodeURIComponent(x)).join("/") + "/" + p.split("/").map(encodeURIComponent).join("/") + "?web=1";
+  if (web && (office || access !== "granted")) return void open(web, "_blank", "noopener");
+  if (S.dir && await S.dir.requestPermission({ mode: "read" }) === "granted") {
+    const w = office ? null : open("", "_blank");
+    try { access = "granted"; let h = S.dir; const seg = p.split("/"); for (const s of seg.slice(0, -1)) h = await h.getDirectoryHandle(s); const f = await (await h.getFileHandle(seg.at(-1))).getFile(); if (w) w.location = URL.createObjectURL(f); else download(f.name, f, f.type); }
+    catch { w?.close(); toast("That file has moved or been renamed."); }
+    return;
+  }
+  toast("Connect your college folder in Settings to open files.");
+}
+const docBtn = d => `<button data-do="doc" data-a="${esc(d.p)}">${esc(docName(d.p).replace(/^session\s*\d+\s*[-:_]*\s*/i, ""))} <small>${esc(ext(d.p))}</small></button>`;
+
+/* ---------- today ---------- */
+const days = () => { const o = []; for (let d = B().term.start; d <= B().term.end; d = P.addDays(d, 1)) o.push(d); return o; };
+function ticket(x, i) {
+  const c = course(x.course), ses = c.sessions.find(s => s[0] === x.n), was = held(x), list = getPlan().list.filter(y => y.course === x.course && y.n), files = docsFor(x.course, x.n);
+  const total = Math.max(c.sessions.length, list.length, 1), st = x.status === "P" ? "P" : x.status === "A" ? "A" : x.status === "X" ? "X" : "";
+  return `<article class="ticket ${st}" data-key="${esc(x.key)}" style="--p:${paper(x.course)};--i:${i}">
+  <div class="face"><div class="time">${t12s(x.start)}<small>${x.end > x.start ? "to " + t12(x.end) : ""}</small></div>
+    <div>${x.mail ? '<span class="flag">Added from mail</span>' : x.extra ? '<span class="flag">Extra class</span>' : x.status === "X" && !S.marks[x.key] ? '<span class="flag">Called off by mail</span>' : ""}<h3><button data-do="course" data-a="${esc(x.course)}" data-n="${x.n || ""}">${esc(c.name)}</button></h3>
+    ${ses ? `<p class="topic">${esc(ses[1])}</p>` : ""}<p>${esc([x.room && "Room " + x.room, x.faculty].filter(Boolean).join(", "))}</p></div>
+    ${ses?.[2] || files.length ? `<div class="reads">${ses?.[2] ? `<p>Read: ${esc(ses[2])}</p>` : ""}${files.map(docBtn).join("")}</div>` : ""}
+    <ol class="stages" aria-label="Session ${x.n || "not counted"} of ${total}">${Array.from({ length: total }, (_, k) => { const y = list[k], s = y && held(y) ? y.status : ""; return `<li class="${s === "P" ? "p" : s === "A" ? "a" : ""}${x.n === k + 1 ? " cur" : ""}" aria-hidden="true">${k + 1}</li>`; }).join("")}</ol></div>
+  <div class="stub">${was ? `<button class="punch" data-do="mark" data-a="P" aria-pressed="${st === "P"}" aria-label="I attended ${esc(c.name)}">Punch</button>
+    ${x.sap && x.sap !== "NU" ? `<small>${x.conflict ? "SAP disagrees" : "Marked in SAP"}</small>` : `<div class="alt"><button data-do="mark" data-a="A" aria-pressed="${st === "A"}">Missed</button><button data-do="mark" data-a="X" aria-pressed="${st === "X"}">Not held</button></div>`}`
+    : `<span class="num">${x.n || ""}</span><small>${x.n ? "session" : ""}</small><div class="alt"><button data-do="mark" data-a="X" aria-pressed="${st === "X"}">Called off</button></div>`}</div></article>`;
+}
+function summary(d) {
+  const xs = (getPlan().on[d] || []).filter(x => x.status !== "X"), ev = P.eventsOn(B(), d), off = ev.find(e => e.noClass);
+  if (d === today() && xs.length) {
+    const m = nowMin(), on = xs.find(x => P.mins(x.start) <= m && m < P.mins(x.end)), nx = xs.find(x => P.mins(x.start) > m);
+    if (on) return `${course(on.course).name} is on in Room ${on.room} until ${t12(on.end)}.${nx ? ` Then ${course(nx.course).short} at ${t12(nx.start)}${nx.room !== on.room ? ` in Room ${nx.room}` : ""}.` : " Nothing after that."}`;
+    if (nx) { const w = P.mins(nx.start) - m; return `${course(nx.course).name} starts ${w < 60 ? `in ${pl(w, "minute")}` : `at ${t12(nx.start)}`} in Room ${nx.room}.`; }
+    return `${pl(xs.length, "class", "classes")} done. You're free.`;
+  }
+  if (xs.length) return `${pl(xs.length, "class", "classes")}, ${t12(xs[0].start)} to ${t12(xs.at(-1).end)}.${ev.length ? " " + ev.map(e => e.name).join(", ") + "." : ""}`;
+  return off ? `${off.name}. No classes.` : ev.length ? ev.map(e => e.name).join(", ") + "." : "No classes.";
+}
+function drawDay() {
+  const xs = getPlan().on[sel] || [], due = dated().filter(x => x.date === sel && x.kind !== "event" && x.kind !== "break");
+  const gap = i => { const a = xs[i - 1], g = a ? P.mins(xs[i].start) - P.mins(a.end) : 0; return g > 40 ? `<p class="gap">Free for ${g >= 60 ? pl(Math.floor(g / 60), "hour") + (g % 60 ? ` ${g % 60} min` : "") : g + " min"}</p>` : ""; };
+  $("#day").innerHTML = xs.length ? xs.map((x, i) => gap(i) + ticket(x, i)).join("") : `<div class="quiet">${ticketSvg("happy", false)}<div><h2>${P.day(sel).getDay() ? "Nothing to punch" : "Sunday"}</h2><p class="soft">${esc(nextClass(sel))}</p></div></div>`;
+  if (due.length) $("#day").insertAdjacentHTML("afterbegin", due.map(x => `<div class="note" style="margin:0"><b>${esc(x.title)}</b>${x.start ? `, ${t12(x.start)}${x.end ? " to " + t12(x.end) : ""}` : " is due"}${x.seat ? `. You're in <b>Room ${esc(x.seat)}</b>` : ""}${x.sub ? `<br>${esc(x.sub)}` : ""}</div>`).join(""));
+  $("#dayT").textContent = long(sel); $("#dayS").textContent = summary(sel); $("#toToday").hidden = sel === today() || !days().includes(today()) && sel === tapeDay(today());
+}
+const nextClass = d => { const x = getPlan().list.find(y => y.date > d && y.status !== "X"); return x ? `Next up: ${course(x.course).name} on ${long(x.date)} at ${t12(x.start)}.` : "That was the last class of the trimester."; };
+const tapeDay = d => d < B().term.start ? B().term.start : d > B().term.end ? B().term.end : d;
+
+let allNext = false;
+function drawNext() {
+  const t = today(), every = dated(), coming = every.filter(x => x.date && (x.to || x.date) >= t), xs = allNext ? coming : coming.slice(0, 7), loose = every.filter(x => !x.date);
+  const tail = x => `${x.seat ? `<span class="seat">Room ${esc(x.seat)}</span>` : ""}${x.check ? `<small class="check">${esc(x.check)}</small>` : ""}</div>${x.key ? `<button class="x" data-do="drop" data-a="${esc(x.key)}" aria-label="Remove ${esc(x.title)}">×</button>` : "<span></span>"}</li>`, name = x => x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title);
+  $("#next").innerHTML = `<h2>Coming up</h2><ul>${xs.map(x => { const n = Math.round((P.day(x.date) - P.day(t)) / 864e5); return `<li class="${n <= 3 && !["event", "break"].includes(x.kind) ? "soon" : ""}"><div class="d">${+x.date.slice(8)}<small>${fmt(x.date, { month: "short" })}</small></div><div><b>${name(x)}</b><small>${esc([n < 0 ? "On now" : n === 0 ? "Today" : n === 1 ? "Tomorrow" : `In ${n} days`, x.start && t12(x.start), x.sub].filter(Boolean).join(", "))}</small>${tail(x)}`; }).join("") || `<li style="display:block" class="soft">Nothing dated.</li>`}</ul>
+  ${coming.length > 7 ? `<button class="btn" data-do="moreNext">${allNext ? "Show fewer" : `Show all ${coming.length}`}</button>` : ""}${loose.length ? `<h3>No date yet</h3><ul>${loose.map(x => `<li><div class="d">?</div><div><b>${name(x)}</b><small>${esc(x.sub)}</small>${tail(x)}`).join("")}</ul>` : ""}
+  <form class="addline" data-form="task"><input name="title" required maxlength="120" placeholder="Add a deadline" aria-label="Deadline"><input name="date" type="date" required aria-label="Date" value="${sel}"><button class="btn">Add</button></form>`;
+}
+const TOOLS = [["free", "Free together"], ["rooms", "Rooms now"], ["marks", "Marks needed"], ["group", "Mail a group"], ["extra", "Add a class"], ["ics", "Calendar file"], ["share", "Share with a batchmate"], ["links", "My links"], ["claude", "Set up with Claude"]];
+function tools() {
+  const n = P.noClass(B(), today()) ? 0 : P.campus(B(), new Date().getDay(), nowMin()).length, sub = { free: "An hour that suits a group", rooms: n ? `${n} rooms in use` : "Every classroom, any hour", marks: "To hit your target", group: "Copy their addresses", extra: "Extra or moved sessions", ics: "Classes in your calendar", share: "Batch pack in one file", links: pl((S.me.links || []).length, "link") + " saved" };
+  return `<a class="coupon" ${S.me.mail ? `href="${esc(S.me.mail)}" target="_blank" rel="noopener" data-do="seen"` : 'href="#setup"'}>${ICON.mail}<span><b>Mail dashboard</b><small>${S.feed ? `Last shared ${esc(new Date(S.feed.at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: look.v.clock === "12" }))}` : S.me.mail ? "College mail, sorted" : "Add its link in Settings"}</small></span>${S.me.fresh ? `<span class="new" aria-label="${S.me.fresh} new">${S.me.fresh}</span>` : ""}</a>
+  <button class="coupon" data-do="go" data-a="people">${ICON.people}<span><b>Find someone</b><small>${B().people.length} people in the batch</small></span></button>` + TOOLS.filter(([k]) => sub[k]).map(([k, a]) => `<button class="coupon" data-do="tool" data-a="${k}">${ICON[k === "extra" ? "add" : k]}<span><b>${a}</b><small>${sub[k]}</small></span></button>`).join("");
+}
+function todayView() {
+  const t = B().term, wk = Math.floor((P.day(tapeDay(today())) - P.day(t.start)) / 6048e5) + 1;
+  $("#view").innerHTML = `<div class="top"><small>${esc(t.name)}, week ${wk}</small><button class="find" data-do="find">${ICON.find.replace("<svg", '<svg width="18" height="18"')}Search everything<kbd>Ctrl K</kbd></button><button class="btn gear" data-do="go" data-a="setup" aria-label="Settings">${ICON.setup}</button></div>
+  <div class="tape" id="tape" tabindex="0" role="group" aria-label="Days of the trimester. Use the left and right arrow keys."><ol>${days().map(d => { const xs = (getPlan().on[d] || []).filter(x => x.status !== "X"), ev = P.eventsOn(B(), d); return `<li class="${d < today() ? "past " : ""}${d === today() ? "now " : ""}${ev.some(e => e.type === "exam") ? "exam" : xs.length ? "" : "off"}"><button tabindex="-1" data-do="day" data-a="${d}" aria-label="${long(d)}">${+d.slice(8)}<span class="dots">${xs.map(x => `<i style="--p:${paper(x.course)}"></i>`).join("")}</span></button></li>`; }).join("")}</ol></div>
+  <div class="daybar"><div><h1 id="dayT" aria-live="polite"></h1><p id="dayS"></p></div><button class="btn" id="toToday" data-do="today">Back to today</button></div>
+  <div class="cols"><div class="tickets" id="day"></div><div class="side"><section class="sheetlet" aria-label="Tools">${tools()}</section><section class="next" id="next"></section></div></div>`;
+  sel = tapeDay(sel); drawDay(); drawNext(); wireTape();
+}
+// The tape: numerals widen from condensed to ultra-wide as they reach the middle.
+let spun = false, tape = null;
+function wireTape() {
+  const el = $("#tape"), ds = days(), lis = $$("li", el), btn = lis.map(l => l.firstElementChild); let cell, push, raf = 0, settle, quiet = true;
+  const size = () => { cell = lis[0].offsetWidth; const p = btn[0]; p.style.fontVariationSettings = '"wdth" 150'; p.style.fontWeight = 900; const t = p.firstChild.data; p.firstChild.data = "28"; push = p.offsetWidth / 2 + cell * .12; p.firstChild.data = t; paint(); };
+  const paint = () => {
+    raf = 0; if (!el.isConnected) return; const mid = el.scrollLeft / cell, R = Math.ceil(el.clientWidth / 2 / cell) + 1, c = Math.round(mid);
+    for (let i = Math.max(0, c - R); i <= Math.min(ds.length - 1, c + R); i++) {
+      const d = i - mid, a = Math.abs(d), f = Math.exp(-a * a * 1.5), s = btn[i].style;
+      s.fontVariationSettings = `"wdth" ${Math.round(50 + 100 * f)}`; s.fontWeight = Math.round(300 + 600 * f);
+      s.transform = `translateX(${(Math.sign(d) * push * (1 - Math.exp(-a * 1.7))).toFixed(1)}px) scale(${(.3 + .7 * f).toFixed(3)})`;
+    }
+    const now = ds[Math.min(ds.length - 1, Math.max(0, c))];
+    if (now !== sel && !quiet) { sel = now; $("#dayT").textContent = long(sel); $("#dayS").textContent = summary(sel); look.buzz(5); clearTimeout(settle); settle = setTimeout(drawDay, 110); }
+  };
+  const to = (d, smooth = !look.calm()) => el.scrollTo({ left: ds.indexOf(d) * cell, behavior: smooth ? "smooth" : "instant" });
+  el.addEventListener("scroll", () => raf ||= requestAnimationFrame(paint), { passive: true });
+  el.addEventListener("keydown", e => { const k = { ArrowRight: 1, ArrowLeft: -1, PageDown: 7, PageUp: -7 }[e.key]; if (!k) return; e.preventDefault(); const d = tapeDay(P.addDays(sel, k)); to(d); });
+  // Mouse drag, with a flick. Touch uses the browser's own scrolling.
+  let x0 = null, v = 0, moved = 0;
+  el.addEventListener("pointerdown", e => { if (e.pointerType !== "mouse" || e.button) return; x0 = e.clientX; v = moved = 0; });
+  el.addEventListener("pointermove", e => { if (x0 == null) return; const dx = e.clientX - x0; if (!el.classList.contains("drag")) { if (Math.abs(dx) < 4) return; el.classList.add("drag"); el.setPointerCapture(e.pointerId); } x0 = e.clientX; moved += Math.abs(dx); v = .7 * v + .3 * dx; el.scrollLeft -= dx / look.v.zoom; });
+  const up = () => { if (x0 == null) return; x0 = null; if (!el.classList.contains("drag")) return; const i = Math.min(ds.length - 1, Math.max(0, Math.round((el.scrollLeft - v * 14) / cell))); to(ds[i]); setTimeout(() => el.classList.remove("drag"), look.calm() ? 0 : 420); };
+  el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  el.addEventListener("click", e => { if (moved > 6) { e.stopPropagation(); e.preventDefault(); moved = 0; } }, true);
+  const ro = new ResizeObserver(() => { if (!el.isConnected) return ro.disconnect(); const i = ds.indexOf(sel); quiet = true; size(); to(sel, false); paint(); quiet = false; }); // keeps the day on resize
+  tape = { to };
+  document.fonts.ready.then(() => {
+    if (!el.isConnected) return; size(); const go = ds.indexOf(sel);
+    if (spun || look.calm() || go < 1) { to(sel, false); paint(); quiet = false; spun = true; return ro.observe(el); }
+    spun = true; el.style.scrollSnapType = "none"; const t0 = performance.now(), from = Math.max(0, go - 9) * cell, end = go * cell, T = 900;
+    const roll = t => { if (!el.isConnected) return; const k = Math.min(1, (t - t0) / T); el.scrollLeft = from + (end - from) * (1 - (1 - k) ** 4); if (k < 1) return requestAnimationFrame(roll); el.style.scrollSnapType = ""; quiet = false; ro.observe(el); };
+    requestAnimationFrame(roll);
+  });
+}
+function mark(btn, v) {
+  const el = btn.closest(".ticket"), key = el.dataset.key, x = getPlan().list.find(y => y.key === key); if (!x) return;
+  if (x.sap && x.sap !== "NU") return toast("SAP already has this class marked. Add a newer report to change it.");
+  const was = S.marks[key], undo = was === v; undo ? delete S.marks[key] : S.marks[key] = v;
+  if (undo && x.status === "X" && !was) S.marks[key] = "";
+  save("marks"); const n = getPlan().list.find(y => y.key === key) || x, st = n.status || "";
+  el.className = `ticket ${st}`; el.style.animation = "none"; $$("[aria-pressed]", el).forEach(b => b.setAttribute("aria-pressed", String(b.dataset.a === st)));
+  const cur = $(".stages .cur", el); if (cur) cur.className = `cur ${st === "P" ? "p" : st === "A" ? "a" : ""}`;
+  if (st === "P") { el.classList.add("fresh"); look.buzz([12, 30, 18]); chad($(".punch", el), getComputedStyle(el).getPropertyValue("--p")); }
+  const s = statsOf(course(x.course)); if (st === "A") toast(s.canMiss >= 0 ? `${course(x.course).short}: you can miss ${s.canMiss} more.` : `${course(x.course).short}: below the ${S.me.min || B().term.minAttendance}% limit.`);
+  if (v === "X") drawDay();
+}
+// The paper disc that falls out of the punch
+function chad(at, color) {
+  if (look.calm()) return; const z = +look.v.zoom, r = at.getBoundingClientRect(), c = Object.assign(document.createElement("div"), { className: "chad" }); c.style.cssText = `left:${r.left / z}px;top:${r.top / z}px;background:${color}`; document.body.append(c);
+  const dx = (Math.random() - .5) * 160; c.animate([{ transform: "none" }, { transform: `translate(${dx * .3}px,-34px) rotateX(120deg) rotate(40deg)`, offset: .25, easing: "ease-in" }, { transform: `translate(${dx}px,${(innerHeight - r.top) / z + 80}px) rotateX(900deg) rotate(220deg)` }], { duration: 1100, easing: "ease-out" }).onfinish = () => c.remove();
+}
+
+/* ---------- week ---------- */
+function weekView() {
+  const d0 = P.day(sel).getDay(), mon = week0 ||= P.addDays(tapeDay(sel), -((d0 + 6) % 7)), b = B(), own = weekOf === "me", who = own ? me() : { div: weekOf };
+  const cols = Array.from({ length: 7 }, (_, i) => P.addDays(mon, i)), items = {};
+  for (const d of cols) items[d] = own ? getPlan().on[d] || [] : P.noClass(b, d) ? [] : P.week(b, who).filter(c => c.day === P.day(d).getDay());
+  const evs = own ? dated().filter(x => x.start && x.kind !== "deadline" && x.date >= mon && x.date <= cols[6]) : [];
+  const show = cols.filter((d, i) => i < 6 || items[d].length || evs.some(e => e.date === d));
+  const phone = matchMedia("(max-width:700px)").matches, name = c => phone ? c.name : c.short.replace(/(\w{5,7})(?=\w{5})/g, "$1\u00ad"); // soft hyphens, for words wider than a column
+  const head = (d, at) => `<div class="h ${d === today() ? "t" : ""}" style="${at}"><b>${+d.slice(8)}</b>${fmt(d, { weekday: phone ? "long" : "short" })}<span>${esc(P.eventsOn(b, d).map(e => e.name).join(", "))}</span></div>`;
+  const tiles = (d, s) => [...evs.filter(e => e.date === d), ...items[d]].filter(x => !s || x.start === s).sort((x, y) => x.start.localeCompare(y.start)).map(x => x.title ? `<div class="mini ev"><b>${esc(x.title)}</b>${phone ? t12(x.start) + (x.seat ? ", Room " + esc(x.seat) : "") : x.seat ? "Room " + esc(x.seat) : t12(x.start)}</div>` : `<button class="mini ${x.status === "X" ? "X" : ""}" style="--p:${paper(x.course)}" data-do="course" data-a="${esc(x.course)}" data-n="${x.n || ""}"><b>${esc(name(course(x.course)))}</b><span>${t12(x.start)}, Room ${esc(x.room || "?")}</span><span>${esc(x.faculty || "")}</span></button>`).join("");
+  const grid = () => { const slots = [...new Set([...Object.values(b.grids).flatMap(g => g.cells.map(c => c[1])).filter(s => own || P.week(b, who).some(c => c.start === s)), ...show.flatMap(d => items[d].map(x => x.start)), ...evs.map(e => e.start)])].sort(); return show.map((d, c) => head(d, `grid-row:1;grid-column:${c + 2}`)).join("") + slots.map((s, r) => `<div class="s" style="grid-row:${r + 2};grid-column:1">${t12(s)}</div>` + show.map((d, c) => { const t = tiles(d, s), at = `grid-row:${r + 2};grid-column:${c + 2}`; return t ? `<div style="${at};display:grid;gap:6px">${t}</div>` : `<div class="void" style="${at}"></div>`; }).join("")).join(""); };
+  $("#view").innerHTML = `<div class="top"><h1>${esc(fmt(mon, { day: "numeric", month: phone ? "short" : "long" }))} to ${esc(fmt(cols[5], { day: "numeric", month: phone ? "short" : "long" }))}</h1><div class="row"><button class="btn" data-do="wk" data-a="-7" aria-label="Week before">‹</button><button class="btn" data-do="wk" data-a="0">This week</button><button class="btn" data-do="wk" data-a="7" aria-label="Week after">›</button></div></div>
+  <div class="bar"><select data-change="weekOf" aria-label="Whose timetable"><option value="me">My timetable</option>${Object.keys(b.grids).sort().map(d => `<option value="${d}" ${weekOf === d ? "selected" : ""}>Division ${d}, Room ${esc(b.grids[d].room)}</option>`).join("")}</select></div>
+  ${own ? "" : '<p class="soft">Core classes only. Elective groups sit in different rooms.</p>'}
+  <div class="week" style="--days:${show.length}">${phone ? show.map(d => head(d, "") + (tiles(d) || "<small>No classes</small>")).join("") : grid()}</div>`;
+}
+
+/* ---------- people ---------- */
+const pf = { q: "", div: "", el: "" };
+const matches = (p, q) => { const n = norm(`${p.name} ${p.roll} ${p.sap} ${p.email?.split("@")[0]} ${Object.values(p.extra || {}).join(" ")}`); return norm(q).split(" ").every(w => n.includes(w)); };
+const personRow = (p, act = "person") => `<li><button class="person" data-do="${act}" data-a="${esc(uid(p))}"><span class="r">${esc(p.roll.replace("-", "\u2011") || "?")}</span><b>${esc(p.name)}</b></button></li>`;
+let picking = false; const picked = new Set();
+function peopleRows(all) {
+  const xs = B().people.filter(p => (!pf.q || matches(p, pf.q)) && (!pf.div || p.div === pf.div) && (!pf.el || p.el?.join(" ") === pf.el)), cut = all ? xs : xs.slice(0, 60);
+  $("#plist").innerHTML = cut.map(p => personRow(p)).join("") || `<li class="doc" style="display:block">No one matches. Try a roll number, SAP ID or part of a name.</li>`;
+  $("#pn").textContent = pl(xs.length, "person", "people"); $("#pmore").hidden = cut.length === xs.length; drawPicks();
+}
+function drawPicks() {
+  document.body.classList.toggle("picking", picking); const n = $("#pickN"); if (!n) return;
+  n.textContent = picked.size ? `${picked.size} selected` : "Tap names"; $$(".pickbar .btn").forEach(b => b.disabled = !picked.size); $("#pickOn").style.visibility = picking ? "hidden" : "";
+  for (const b of $$("#plist .person")) picking ? b.setAttribute("aria-pressed", String(picked.has(b.dataset.a))) : b.removeAttribute("aria-pressed");
+}
+function pick(id) { picked.has(id) ? picked.delete(id) : picked.add(id); picking = picked.size > 0; look.buzz(10); drawPicks(); }
+function endPick() { picking = false; picked.clear(); drawPicks(); }
+// Hold a name to start selecting, then tap to add more. A moving finger is a scroll, not a hold.
+function wireHold(el) {
+  let t = 0, x = 0, y = 0, done = false; const stop = () => clearTimeout(t);
+  el.addEventListener("pointerdown", e => { const b = e.target.closest(".person"); done = false; stop(); if (!b || e.button || picking) return; x = e.clientX; y = e.clientY; t = setTimeout(() => { done = true; pick(b.dataset.a); }, 420); });
+  el.addEventListener("pointermove", e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); });
+  for (const k of ["pointerup", "pointercancel", "pointerleave"]) el.addEventListener(k, stop);
+  el.addEventListener("contextmenu", e => { if (done || picking) e.preventDefault(); });
+  el.addEventListener("click", e => { const b = e.target.closest(".person"); if (!b || !done && !picking) return; e.stopPropagation(); done ? done = false : pick(b.dataset.a); }, true);
+}
+const card = p => [p.name, [p.roll, p.div && "Division " + p.div, p.sg && "study group " + p.sg].filter(Boolean).join(", "), p.sap && "SAP ID " + p.sap, p.email, p.cee && "CEE group " + p.cee, p.el && `${course(p.el[0]).name}, Group ${p.el[1]}`].filter(Boolean).join("\n");
+const cards = ids => ids.map(byId).filter(Boolean).map(card).join("\n\n"), copied = n => `Details of ${pl(n, "person", "people")} copied.`;
+async function sharePeople(ids) {
+  const text = cards(ids);
+  if (navigator.share) try { return await navigator.share({ title: ids.length === 1 ? byId(ids[0]).name : pl(ids.length, "person", "people"), text }); } catch (e) { if (e.name === "AbortError") return; }
+  copy(text, copied(ids.length));
+}
+function peopleView() {
+  const els = [...new Set(B().people.filter(p => p.el).map(p => p.el.join(" ")))].sort();
+  $("#view").innerHTML = `<div class="top"><h1>People</h1><div class="row"><small id="pn"></small><button class="btn" id="pickOn" data-do="pickOn">Select</button></div></div><div class="bar"><input type="search" id="pq" placeholder="Name, roll number, SAP ID" aria-label="Find someone" value="${esc(pf.q)}"><select data-change="pdiv" aria-label="Division"><option value="">Every division</option>${[...new Set(B().people.map(p => p.div).filter(Boolean))].sort().map(d => `<option ${pf.div === d ? "selected" : ""} value="${esc(d)}">Division ${esc(d)}</option>`).join("")}</select><select data-change="pel" aria-label="Elective group"><option value="">Every elective</option>${els.map(e => { const [c, g] = e.split(" "); return `<option value="${esc(e)}" ${pf.el === e ? "selected" : ""}>${esc(course(c).name)} ${esc(g)}</option>`; }).join("")}</select></div><ul class="list" id="plist"></ul><p style="margin-top:12px"><button class="btn" id="pmore" data-do="pall">Show all</button></p>
+  <div class="pickbar glass" role="toolbar" aria-label="Selected people"><button class="x" data-do="pickEnd" aria-label="Stop selecting">×</button><b id="pickN" aria-live="polite"></b><button class="btn" data-do="pickCopy">Copy</button><button class="btn main" data-do="pickShare">Share</button></div>`;
+  wireHold($("#plist")); peopleRows(); $("#pq").oninput = e => { pf.q = e.target.value; peopleRows(); }; if (matchMedia("(hover:hover)").matches) $("#pq").focus();
+}
+function whereNow(p) {
+  if (!p.div && !p.el) return ""; if (P.noClass(B(), today())) return "No classes today";
+  const w = P.week(B(), p).filter(c => c.day === new Date().getDay()), m = nowMin(), on = w.find(c => P.mins(c.start) <= m && m < P.mins(c.end)), nx = w.find(c => P.mins(c.start) > m);
+  return on ? `${course(on.course).short} in Room ${on.room} until ${t12(on.end)}` : nx ? `Free until ${t12(nx.start)}, then Room ${nx.room}` : "Done for the day";
+}
+function personSheet(id) {
+  const p = byId(id); if (!p) return;
+  const mates = B().people.filter(x => x !== p && p.div && p.sg && x.div === p.div && x.sg === p.sg), f = [["Right now", whereNow(p)], ["Roll number", p.roll], ["SAP ID", p.sap], ["Email", p.email], ["Division", p.div], ["Study group", p.sg], ["CEE group", p.cee], ["Elective", p.el && `${course(p.el[0]).name}, Group ${p.el[1]}`], ["Programme", p.prog], ...Object.entries(p.extra || {})].filter(([, v]) => v);
+  sheet(p.name, p.roll || p.prog || "", `<dl class="facts">${f.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+  <div class="row"><button class="btn main" data-do="sharePerson" data-a="${esc(uid(p))}">Share</button>${p.email ? `<button class="btn" data-do="copy" data-a="${esc(p.email)}">Copy email</button><a class="btn" href="mailto:${esc(p.email)}">Write a mail</a><a class="btn" href="https://teams.microsoft.com/l/chat/0/0?users=${encodeURIComponent(p.email)}" target="_blank" rel="noopener">Chat on Teams</a>` : '<span class="soft">No email in the batch list.</span>'}${p.div ? `<button class="btn" data-do="freeWith" data-a="${esc(id)}">Find a free hour</button>` : ""}</div>
+  ${mates.length ? `<h2>Study group ${esc(p.div)} ${esc(p.sg)}</h2><ul class="list" style="background:var(--well)">${mates.map(m => personRow(m)).join("")}</ul>` : ""}`);
+}
+
+/* ---------- files ---------- */
+const ff = { q: "", c: "" };
+function fileRows() {
+  const q = norm(ff.q), hit = s => !q || q.split(" ").every(w => norm(s).includes(w)), have = new Set(docs.map(d => norm(docName(d.p))));
+  const mail = (S.feed?.files || []).filter(f => !have.has(norm(docName(f.name))) && hit(f.name + f.course) && (!ff.c || findCourse(B().courses, f.course)?.id === ff.c));
+  const groups = [...mine(), ...B().courses.filter(c => !mine().includes(c)), { id: "", name: "Everything else" }].map(c => [c, docs.filter(d => d.course === c.id && (!ff.c || ff.c === c.id) && hit(d.p + " " + c.name)).sort((a, b) => (a.sessions[0] || 0) - (b.sessions[0] || 0) || a.p.localeCompare(b.p))]).filter(([, d]) => d.length);
+  $("#flist").innerHTML = (mail.length ? `<section class="group"><h2>In your mail, not in your folder yet</h2><ul class="list">${mail.slice(0, 40).map(f => `<li><a class="doc" ${f.link ? `href="${esc(f.link)}" target="_blank" rel="noopener"` : ""}><span class="r">${esc(ext(f.name))}</span><span><b>${esc(f.name)}</b><small>${esc([findCourse(B().courses, f.course)?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small></span></a></li>`).join("")}</ul></section>` : "")
+    + groups.map(([c, ds]) => `<section class="group"><h2>${c.id ? `<span class="paper" style="--p:${paper(c.id)}"></span>` : ""}${esc(c.name)}</h2><ul class="list">${ds.map(d => `<li><button class="doc" data-do="doc" data-a="${esc(d.p)}"><span class="r">${d.sessions.length ? d.sessions[0] + (d.sessions.length > 1 ? "-" + d.sessions.at(-1) : "") : ""}</span><span><b>${esc(docName(d.p))}</b><small>${esc([d.sessions.length ? "Session " + d.sessions.join(", ") : "", ext(d.p), d.p.split("/").slice(0, -1).join(", ")].filter(Boolean).join(", "))}</small></span></button></li>`).join("")}</ul></section>`).join("") || `<p class="soft" style="margin-top:20px">${docs.length ? "No file matches that." : "Connect your college folder in Settings and its files show up here, sorted by course and session."}</p>`;
+}
+function filesView() {
+  $("#view").innerHTML = `<div class="top"><h1>Files</h1><small>${pl(docs.length, "file")}${S.dir ? access === "granted" ? ", live from your folder" : "" : ""}</small></div>
+  ${S.dir && access !== "granted" ? '<p class="note">Your browser needs a tap to read the folder again.<br><button class="btn" data-do="reconnect">Reconnect folder</button></p>' : ""}
+  <div class="bar"><input type="search" id="fq" placeholder="File or course" aria-label="Find a file" value="${esc(ff.q)}"><select data-change="fc" aria-label="Course"><option value="">Every course</option>${B().courses.filter(c => docs.some(d => d.course === c.id)).map(c => `<option value="${esc(c.id)}" ${ff.c === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div><div id="flist"></div>`;
+  fileRows(); $("#fq").oninput = e => { ff.q = e.target.value; fileRows(); };
+}
+
+/* ---------- attendance ---------- */
+function attRow(name, p, rows, s, min) {
+  const say = s.pct == null ? "No classes marked yet." : s.need ? `Attend the next ${pl(s.need, "class", "classes")} to get back to ${min}%.` : s.canMiss < 0 ? `Below ${min}% for the trimester, even with full attendance from here.` : s.canMiss === 0 ? "You can't miss another one." : `You can miss ${s.canMiss} more.`;
+  return `<li class="${s.pct != null && (s.pct < min || s.canMiss < 0) ? "low" : ""}" style="--p:${p}"><span class="edge"></span><div class="in"><h3>${esc(name)}</h3><p class="say">${say}</p><small>${s.held ? `${s.present} of ${s.held} held` : ""}${s.left ? `${s.held ? ", " : ""}${s.left} to go` : ""}${s.pending ? `, ${s.pending} not updated in SAP` : ""}${s.exempt ? `, ${s.exempt} exempt or late admission, not counted` : ""}</small>
+  <div class="holes" aria-hidden="true">${rows.map(r => `<i class="${["P", "A", "E", "L"].includes(r.status) ? r.status : ""} ${r.conflict ? "c" : ""}" title="${esc(r.date ? short(r.date) : "")}"></i>`).join("")}</div></div><div class="big">${s.pct == null ? "–" : Math.round(s.pct * 10) / 10 + "%"}</div></li>`;
+}
+function attendanceView() {
+  const b = B(), min = S.me.min || b.term.minAttendance || 80, pl0 = getPlan().list, blank = pl0.filter(x => held(x) && !x.status), clash = pl0.filter(x => x.conflict), other = {};
+  for (const r of S.sap?.rows || []) if (!findCourse(b.courses, r.course)) (other[r.course] ||= []).push(r);
+  $("#view").innerHTML = `<div class="top"><h1>Attendance</h1><button class="btn main" data-do="pick">Add SAP report</button></div>
+  <p class="soft">You need ${min}% in each course to sit its term-end exam. ${S.sap ? `SAP report covers ${esc(S.sap.session || "your classes")}, ${S.sap.rows.length} classes.` : "Punch tickets as you go, or add the SAP attendance PDF for the official count."}</p>
+  ${clash.length ? `<div class="note"><b>SAP disagrees with you on ${pl(clash.length, "class", "classes")}.</b> The rulebook gives you three days from publication to report it in writing.<ul>${clash.map(x => `<li>${esc(course(x.course).name)}, ${short(x.date)}, ${t12(x.start)}: you marked ${x.mark === "P" ? "present" : "absent"}, SAP says ${x.sap === "P" ? "present" : "absent"}</li>`).join("")}</ul><button class="btn" data-do="clash">Copy a message to send</button></div>` : ""}
+  ${blank.length ? `<div class="note"><b>${pl(blank.length, "class", "classes")} not punched yet.</b> <button class="btn" data-do="allP">I attended all of them</button></div>` : ""}
+  <ul class="att">${mine().map(c => attRow(c.name, paper(c.id), pl0.filter(x => x.course === c.id && x.status !== "X"), statsOf(c), min)).join("")}</ul>
+  ${Object.keys(other).length ? `<section class="group"><h2>Also in your SAP report</h2><ul class="att">${Object.entries(other).map(([n, r]) => attRow(n, "#d5d9e0", r, P.attendance(r, { min }), min)).join("")}</ul></section>` : ""}`;
+}
+
+/* ---------- settings ---------- */
+const seg = (k, name, opts) => `<fieldset class="seg"><legend>${name}</legend><div>${opts.map(([v, t]) => `<label><input type="radio" name="${k}" value="${v}" data-look ${look.v[k] === v ? "checked" : ""}><span${k === "font" ? ` style="font-family:${look.FONT[v]}"` : ""}>${t}</span></label>`).join("")}</div></fieldset>`;
+// A real ticket, so every choice shows its effect at once
+const sample = () => { const l = getPlan().list, x = l.find(y => !held(y)) || l[0]; return x ? ticket({ ...x, status: "" }, 0) : ""; };
+const loaded = () => { const b = B(), n = b?.people.filter(x => x.el).length; return [["Batch list", b?.people.length && pl(b.people.length, "person", "people")], ["Timetable", b && Object.keys(b.grids).length && pl(Object.keys(b.grids).length, "division")], ["Elective groups", n && pl(n, "person", "people") + " placed"], ["Course outlines", b?.courses.some(c => c.sessions.length) && pl(b.courses.filter(c => c.sessions.length).length, "course")], ["SAP attendance report", S.sap && `${S.sap.session}, ${S.sap.rows.length} classes`], ["Mail dashboard feed", S.feed && pl(S.feed.items.length, "item")]]; };
+const checks = (xs, hint = {}) => `<dl>${xs.map(([k, v]) => `<div><span class="${v ? "ok" : "no"}" aria-hidden="true">${v ? "✓" : "–"}</span><dt>${k}${!v && hint[k] ? `<br><small>${hint[k]}</small>` : ""}</dt><dd class="soft">${esc(v || "Not added")}</dd></div>`).join("")}</dl>`;
+const dropBox = '<div class="drop" id="drop"><h2>Drop college files here</h2><p>Batch list, Broad Timetable, elective list, SAP attendance report, or a pack from a batchmate.</p><button class="btn main" data-do="pick">Choose files</button></div>';
+const folderBox = () => `${"showDirectoryPicker" in window ? `<p class="soft">${S.dir ? access === "granted" ? `Connected to “${esc(S.dir.name)}”. New files and anything the Mail dashboard shares show up by themselves.` : `“${esc(S.dir.name)}” needs a tap to reconnect.` : "Connect your trimester folder to open files from here and pick up what the Mail dashboard shares."}</p><div class="row"><button class="btn" data-do="${S.dir && access !== "granted" ? "reconnect" : "connect"}">${S.dir ? access === "granted" ? "Choose another folder" : "Reconnect folder" : "Connect folder"}</button></div>` : '<p class="soft">This browser can\'t read folders. Files open from OneDrive instead.</p>'}
+    <label class="field">OneDrive web address of the same folder<input data-change="odWeb" type="url" pattern="https://.+" title="An address that starts with https://" placeholder="https://…sharepoint.com/personal/…/Documents/Trimester 3" value="${esc(S.me.odWeb)}"></label>`;
+const mailBox = () => `<label class="field">Mail dashboard address<input data-change="mail" type="url" pattern="https://.+" title="An address that starts with https://" placeholder="https://" value="${esc(S.me.mail)}"></label>`;
+const lookBox = () => `<div id="sample" inert>${sample()}</div>
+    ${seg("theme", "Theme", [["system", "Same as device"], ["light", "Light"], ["dark", "Dark"]])}${seg("font", "Font", [["manrope", "Manrope"], ["system", "Device font"], ["serif", "Serif"], ["wide", "Wide"]])}
+    ${seg("text", "Text size", [["0.9", "Small"], ["1", "Regular"], ["1.15", "Large"], ["1.3", "Largest"]])}${seg("zoom", "Display size", [["0.9", "Compact"], ["1", "Regular"], ["1.1", "Big"], ["1.25", "Bigger"]])}`;
+const about = p => [p.div && "Division " + p.div, p.el && `${course(p.el[0]).name} Group ${p.el[1]}`].filter(Boolean).join(", ");
+function setupView() {
+  const b = B(), p = me();
+  $("#view").innerHTML = `<div class="top"><h1>Settings</h1>${installer ? '<button class="btn main" data-do="install">Install app</button>' : ""}</div><div class="sets">
+  <section class="set"><h2>You</h2><p><b>${esc(p.name)}</b>, ${esc([p.roll, about(p)].filter(Boolean).join(", "))}</p><form class="row" data-form="who"><input name="who" list="plist2" placeholder="Roll number or SAP ID" aria-label="Your roll number or SAP ID" required style="flex:1 1 220px;width:auto"><button class="btn">Change</button></form></section>
+  <section class="set"><h2>Font and display</h2>${lookBox()}</section>
+  <section class="set"><h2>Everyday use</h2>${seg("open", "Open on", TABS)}${seg("clock", "Time", [["12", "2:00 pm"], ["24", "14:00"]])}${seg("motion", "Motion", [["system", "Same as device"], ["less", "Less"]])}${"vibrate" in navigator ? seg("buzz", "Vibration", [["on", "On"], ["off", "Off"]]) : ""}
+    <label class="field">Attendance you need, in percent<input data-change="min" type="number" min="1" max="100" value="${S.me.min || b.term?.minAttendance || 80}"></label></section>
+  <section class="set"><h2>College files</h2>${dropBox}${checks(loaded())}<div class="row"><button class="btn" data-do="claude">Set up with Claude</button><button class="btn" data-do="paste">Paste from Mail dashboard</button><button class="btn" data-do="step" data-a="1">Run setup again</button></div></section>
+  <section class="set"><h2>College folder</h2>${folderBox()}${mailBox()}</section>
+  <section class="set"><h2>Your data</h2><p class="soft">It lives only in this browser. Save a copy now and then, and before switching phones.</p><div class="row"><button class="btn" data-do="backup">Save a full copy</button><button class="btn" data-do="tool" data-a="share">Share with a batchmate</button><button class="btn" data-do="wipe">Erase everything here</button></div></section></div>`;
+}
+
+/* ---------- first run: four steps, and each one punches a hole in your pass ---------- */
+const STEPS = ["Files", "You", "Connect", "Look"], setting = () => !me() || S.step > 0;
+let punched = 0, fed = false;
+function step(n) { punched = S.step && n > S.step ? S.step : 0; S.step = n; save("step"); history.pushState({ step: n }, "", "#start"); go("start", false); }
+function startView() {
+  S.step ||= B()?.people.length ? 2 : 1; if (S.step > 2 && !me()) S.step = 2; if (!B()) S.step = 1; // the Back button can ask for a step whose files are gone
+  const k = S.step, b = B(), p = me(), ready = k === 1 ? b && (b.people.length || Object.keys(b.grids).length) : k === 2 ? p : true, wait = ["", "Add a pack, batch list or timetable first.", "Pick your name first."][k];
+  if (history.state?.step !== k) history.replaceState({ step: k }, "", "#start");
+  $("#view").innerHTML = `<div class="start"><div class="ticket pass" style="--p:var(--yellow);--i:0${fed ? ";animation:none" : ""}">
+    <div class="face"><p class="pn">${p ? esc(p.name) : "Your trimester, punched in"}</p><p>${p ? esc(about(p)) : "Four quick steps. Your files stay on this device."}</p>
+      <ol class="holes4" aria-label="Setup steps">${STEPS.map((t, i) => `<li class="${i + 1 < k ? "done" : ""}"><button data-do="step" data-a="${i + 1}" ${i + 1 > k ? "disabled" : ""} ${i + 1 === k ? 'aria-current="step"' : ""}><i>${i + 1}</i>${t}${i + 1 < k ? '<span class="sr">, done</span>' : ""}</button></li>`).join("")}</ol></div>
+    <div class="stub">${p?.roll ? `<b class="num">${esc(p.roll.replace("-", "\u2011"))}</b>` : ticketSvg("idle", false).replace("<svg", '<svg class="face2"')}<small>${esc(b?.term?.name || "")}</small></div></div>${[startFiles, startYou, startConnect, startLook][k - 1](b, p)}
+  <div class="foot">${k > 1 ? `<button class="btn" data-do="step" data-a="${k - 1}">Back</button>` : p ? '<button class="btn" data-do="finish">Skip setup</button>' : ""}<small id="wait">${ready ? "" : wait}</small><button class="btn main" data-do="next" ${ready ? "" : 'disabled aria-describedby="wait"'}>${k < 4 ? "Continue" : "Open my dashboard"}</button></div></div>`;
+  fed = true; if (k === 2 && !p) findMe();
+  if (punched) { const i = $(`.holes4 li:nth-child(${punched}) i`); look.buzz([12, 30, 18]); chad(i, "#ffd65c"); punched = 0; $("#view h1").focus({ preventScroll: true }); }
+}
+const startFiles = () => `<h1 tabindex="-1">Add your college files</h1><p>Got a pack from a batchmate? That one file covers everything here. If not, add these one by one or all together.</p>${dropBox}
+  <section class="set">${checks(loaded().slice(0, 5), { "Batch list": "The Excel sheet with names, roll numbers and divisions", Timetable: "The Broad Timetable Excel file", "Elective groups": "The elective group list PDF. Add it after the batch list", "Course outlines": "Claude reads these for you. Press Set up with Claude", "SAP attendance report": "Optional. The PDF you download from SAP" })}<div class="row"><button class="btn" data-do="claude">Set up with Claude</button></div></section>`;
+const addMe = '<form class="set" data-form="addMe"><h2>Add yourself</h2><label class="field">Your name<input name="name" required maxlength="80" autocomplete="name"></label><label class="field">Roll number, if you have one<input name="roll" maxlength="12" autocomplete="off" autocapitalize="characters"></label><button class="btn">Add me</button></form>';
+function startYou(b, p) {
+  if (!p) return b.people.length ? `<h1 tabindex="-1">Find yourself</h1><input type="search" id="whoq" placeholder="Your name, roll number or SAP ID" aria-label="Your name, roll number or SAP ID" autocomplete="off"><ul class="list" id="whor" aria-live="polite"></ul><details><summary>I'm not in the list</summary>${addMe}</details>` : `<h1 tabindex="-1">Who are you?</h1><p>There's no batch list yet, so type your details.</p>${addMe}`;
+  const wk = P.week(b, p), divs = [...new Set([...Object.keys(b.grids), ...b.people.map(x => x.div)])].filter(Boolean).sort(), opt = (v, t, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(t)}</option>`, el = p.el?.join(" ") || "";
+  return `<h1 tabindex="-1">Is this you?</h1><section class="set"><div class="two"><label class="field">Division<select data-change="myDiv">${opt("", "Not set", !p.div)}${divs.map(d => opt(d, d, d === p.div)).join("")}</select></label>${b.electives.length ? `<label class="field">Elective<select data-change="myEl">${opt("", "Not set", !el)}${b.electives.map(x => opt(`${x.course} ${x.group}`, `${course(x.course).name}, Group ${x.group}`, el === `${x.course} ${x.group}`)).join("")}</select></label>` : ""}</div>
+    ${wk.length ? `<h3>Your usual week</h3><ul class="wk">${[1, 2, 3, 4, 5, 6].map(d => [d, wk.filter(x => x.day === d)]).filter(x => x[1].length).map(([d, xs]) => `<li><b>${WD[d]}</b><div>${xs.map(x => `<span style="--p:${paper(x.course)}">${t12(x.start)} ${esc(course(x.course).short)}</span>`).join("")}</div></li>`).join("")}</ul>` : `<p>${Object.keys(b.grids).length ? "There's no timetable for this division, so Today will be empty." : "There's no timetable yet, so Today will be empty. Go back to add it, or add it later in Settings."}</p>`}
+    <div class="row"><button class="btn" data-do="notMe">That's not me</button></div></section>`;
+}
+function findMe() {
+  const q = $("#whoq"); if (!q) return;
+  q.oninput = () => { const v = q.value.trim(), xs = norm(v).length > 1 ? B().people.filter(x => matches(x, v)).slice(0, 8) : []; $("#whor").innerHTML = xs.map(x => personRow(x, "iAm")).join("") || (norm(v).length > 1 ? '<li class="doc" style="display:block">No one matches. Check the spelling, or try your roll number.</li>' : ""); };
+  q.onkeydown = e => { const xs = $$("#whor button"); if (e.key === "Enter" && xs.length === 1) xs[0].click(); };
+}
+const startConnect = () => `<h1 tabindex="-1">Connect your folder and mail</h1><p>Skip anything you don't have yet. You can add it later in Settings.</p><section class="set"><h2>Trimester folder</h2>${folderBox()}</section>
+  <section class="set"><h2>Mail dashboard</h2><p class="soft">It finds quizzes, seating, deadlines and cancelled classes in your college mail and sends them here.</p>${mailBox()}<div class="row"><button class="btn" data-do="paste">Paste from Mail dashboard</button></div></section>`;
+const startLook = () => `<h1 tabindex="-1">Pick your look</h1><section class="set">${lookBox()}</section>${installer ? '<section class="set"><h2>Keep it on your home screen</h2><p class="soft">It opens like any other app, even offline.</p><div class="row"><button class="btn" data-do="install">Install app</button></div></section>' : ""}`;
+function finish() {
+  const done = S.step === 4, i = $(".holes4 li:last-child i"), out = () => { S.step = 0; save("step"); sel = tapeDay(today()); go("today"); toast(`You're set, ${me().name.split(" ")[0]}.`); };
+  if (!done || look.calm()) return out();
+  i.closest("li").className = "done"; chad(i, "#ffd65c"); look.buzz([12, 30, 18]); scrollTo({ top: 0 }); $(".pass").classList.add("torn"); setTimeout(out, 650);
+}
+
+/* ---------- sheets ---------- */
+function sheet(title, sub, body, color) {
+  const d = $("#sheet"), was = d.open; d.style.cssText = color ? `--p:${color};--pi:#000` : "";
+  d.innerHTML = `<div class="head"><div><h2 id="sheetTitle">${esc(title)}</h2>${sub ? `<small>${esc(sub)}</small>` : ""}</div><button class="x" data-do="close" aria-label="Close">×</button></div><div class="body">${body}</div>`;
+  if (!was) d.showModal(); d.scrollTop = 0; return d;
+}
+function morph(from, fn) {
+  if (look.calm() || !document.startViewTransition || !from) return fn();
+  from.style.viewTransitionName = "pick"; const d = $("#sheet");
+  document.startViewTransition(() => { from.style.viewTransitionName = ""; fn(); d.style.viewTransitionName = "pick"; }).finished.catch(() => { }).finally(() => { d.style.viewTransitionName = ""; });
+}
+function courseSheet(id, n) {
+  const c = course(id), list = getPlan().list.filter(x => x.course === id), s = mine().includes(c) ? statsOf(c) : null, fac = [...new Set(list.map(x => x.faculty).filter(Boolean))].join(", "), loose = docs.filter(d => d.course === id && !d.sessions.length), total = c.evaluation.reduce((a, [, w]) => a + w, 0);
+  const d = sheet(c.name, [fac, c.credits && pl(c.credits, "credit")].filter(Boolean).join(", "), `${c.book ? `<p class="soft">${esc(c.book)}</p>` : ""}
+  ${c.evaluation.length ? `<div><h3>How it's graded, out of ${total}</h3><ul class="evalbar">${c.evaluation.map(([k, w]) => `<li style="--w:${w / total * 100}"><i>${w}</i>${esc(k)}</li>`).join("")}</ul><button class="btn" data-do="tool" data-a="marks" data-n="${esc(id)}">Work out marks needed</button></div>` : ""}
+  ${s?.pct != null ? `<p><b>${Math.round(s.pct)}% attendance.</b> ${s.canMiss >= 0 ? `You can miss ${s.canMiss} more.` : "Below the limit."}</p>` : ""}
+  ${loose.length ? `<div class="reads">${loose.map(docBtn).join("")}</div>` : ""}
+  <div>${c.sessions.length ? c.sessions.map(([k, topic, read]) => { const x = list.find(y => y.n === k), f = docsFor(id, k); return `<div class="sess ${+n === k ? "cur" : ""}"><span class="n">${k}</span><div><b>${esc(topic)}</b>${x ? `<br><small>${short(x.date)}, ${t12(x.start)}</small>` : ""}${read ? `<br><small>Read: ${esc(read)}</small>` : ""}</div>${f.length ? `<div class="reads">${f.map(docBtn).join("")}</div>` : ""}</div>`; }).join("") : '<p class="soft">No session plan loaded for this course.</p>'}</div>`, paper(id));
+  const cur = $(".sess.cur", d); if (cur) d.scrollTop = cur.offsetTop - 130;
+}
+let circle = [];
+const TOOL = {
+  free(add) {
+    const u = me(), id = uid; if (!circle.length) circle = (S.me.circle || [id(u)]).map(x => byId(x)).filter(Boolean).map(id); if (typeof add === "string" && add && !circle.includes(add)) circle.push(add);
+    S.me.circle = circle; save("me"); const ps = circle.map(byId).filter(Boolean), g = P.freeSlots(B(), ps), q = (k, l) => u[k] ? `<button class="btn" data-do="addGroup" data-a="${k}">${l}</button>` : "";
+    sheet("Free together", `${pl(ps.length, "person", "people")}`, `<div class="chips">${ps.map(p => `<button class="chip" data-do="freeDrop" data-a="${esc(id(p))}" aria-label="Remove ${esc(p.name)}">${esc(p.name.split(" ")[0])} ${esc(p.roll)} ×</button>`).join("")}</div>
+    <form class="row" data-form="freeAdd"><input name="who" list="plist2" placeholder="Add by name or roll number" aria-label="Add someone" style="flex:1 1 200px;width:auto"><button class="btn">Add</button></form><div class="row">${q("sg", "My study group")}${q("cee", "My CEE group")}${circle.length > 1 ? '<button class="btn" data-do="freeClear">Just me</button>' : ""}</div>
+    <div class="freegrid"><span class="l"></span>${WD.slice(1).map(d => `<span class="l">${d}</span>`).join("")}${g.slots.map(([s], i) => `<span class="l">${t12s(s)}</span>${g.days.map(d => { const busy = d.cells[i]; return busy.length ? `<span title="${esc(busy.map(p => p.name).join(", "))}">${busy.length === ps.length ? "Busy" : busy.length + " busy"}</span>` : '<span class="f">Free</span>'; }).join("")}`).join("")}</div><p class="soft">From the regular timetable. Extra classes aren't counted.</p>`);
+  },
+  rooms() {
+    const wd = new Date().getDay() || 1, slot = P.clock(nowMin());
+    sheet("Rooms", "", `<form class="row" id="rf"><select name="d" aria-label="Day" style="flex:1 1 130px;width:auto">${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((x, i) => `<option value="${i + 1}" ${wd === i + 1 ? "selected" : ""}>${x}</option>`).join("")}</select><input name="t" type="time" value="${slot}" aria-label="Time" style="flex:1 1 110px;width:auto"><input name="q" type="search" placeholder="Faculty, course or room" aria-label="Filter" style="flex:2 1 200px;width:auto"></form><ul class="list" id="rl" style="background:var(--well)"></ul>`);
+    const f = $("#rf"), go = () => { const q = norm(f.q.value), day = +f.d.value, at = P.mins(f.t.value || "08:30"), src = q ? P.allClasses(B()).filter(c => norm(`${c.faculty} ${course(c.course).name} ${c.room}`).includes(q)) : P.campus(B(), day, at); $("#rl").innerHTML = src.slice(0, 80).map(c => `<li class="doc"><span class="r">${esc(c.room)}</span><span><b><span class="paper" style="--p:${paper(c.course)}"></span>${esc(course(c.course).name)}</b><small>${esc([q && WD[c.day], `${t12(c.start)} to ${t12(c.end)}`, c.who, c.faculty].filter(Boolean).join(", "))}</small></span></li>`).join("") || `<li class="doc" style="display:block">${q ? "Nothing matches that." : "Every classroom is empty then."}</li>`; };
+    f.oninput = go; f.onsubmit = e => e.preventDefault(); go();
+  },
+  marks(id) {
+    const cs = mine().filter(c => c.evaluation.length), c = cs.find(x => x.id === id) || cs[0]; if (!c) return toast("No course outline has marks yet.");
+    const g = S.got[c.id] ||= {}, sug = feedItems().filter(i => i.type === "marks" && i.score != null && findCourse(B().courses, i.course)?.id === c.id), goal = g._goal || 75;
+    sheet("Marks needed", "", `<select data-change="mcourse" aria-label="Course">${cs.map(x => `<option value="${esc(x.id)}" ${x === c ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>${sug.length ? `<p class="note" style="margin:0">From mail: ${sug.map(i => `${esc(i.title)}, ${i.score}${i.max ? " out of " + i.max : ""}`).join("; ")}</p>` : ""}<form id="mf" style="display:grid;gap:8px">${c.evaluation.map(([k, w]) => `<label class="field" style="grid-template-columns:1fr 110px;align-items:center">${esc(k)}, out of ${w}<input name="${esc(k)}" type="number" inputmode="decimal" min="0" max="${w}" step="0.25" value="${esc(g[k] ?? "")}" placeholder="–"></label>`).join("")}<label class="field"><span>Target <b id="gl"></b></span><input type="range" name="_goal" min="40" max="100" value="${goal}"></label></form><p class="answer" id="ma"></p>`);
+    const f = $("#mf"), go = () => { for (const i of f.elements) if (i.name) i.value === "" ? delete g[i.name] : g[i.name] = i.name === "_goal" ? +i.value : Math.max(0, Math.min(+i.max, +i.value)); save("got"); const r = P.target(c.evaluation, g, g._goal); $("#gl").textContent = g._goal + "%"; $("#ma").textContent = !r.left ? `You have ${r.have} of ${r.total}, ${Math.round(r.have / r.total * 100)}%.` : r.need <= 0 ? `Already there, with ${r.left} marks still to play for.` : r.need > r.left ? `Out of reach now. The most you can end with is ${Math.round((r.have + r.left) / r.total * 100)}%.` : `You need ${Math.ceil(r.need * 4) / 4} of the remaining ${r.left} marks, about ${Math.round(r.pct)}%.`; };
+    f.oninput = go; f.onsubmit = e => e.preventDefault(); go();
+  },
+  group() {
+    const u = me(), ps = B().people, G = [["My study group", ps.filter(p => u.sg && p.div === u.div && p.sg === u.sg)], ["My CEE group", ps.filter(p => u.cee && p.cee === u.cee)], ["My elective group", ps.filter(p => u.el && p.el?.join() === u.el.join())], ...[...new Set(ps.map(p => p.div).filter(Boolean))].sort().map(d => ["Division " + d, ps.filter(p => p.div === d)])].filter(([, x]) => x.length);
+    sheet("Mail a group", "Copies addresses for the To or Bcc line", `<ul class="list" style="background:var(--well)">${G.map(([n, x]) => { const m = x.filter(p => p.email && p !== u).map(p => p.email); return `<li><button class="doc" data-do="copy" data-a="${esc(m.join("; "))}"><span class="r">${m.length}</span><span><b>${esc(n)}</b><small>${x.length - m.length - (x.includes(u) ? 1 : 0) ? `${x.length - m.length - (x.includes(u) ? 1 : 0)} without an address` : "Copy addresses"}</small></span></button></li>`; }).join("")}</ul>`);
+  },
+  extra() { sheet("Add a class", "", `<form class="row" data-form="extra" style="display:grid;gap:10px"><label class="field">Course<select name="course">${mine().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label><label class="field">Date<input type="date" name="date" required value="${sel}"></label><div class="row" style="flex-wrap:nowrap"><label class="field" style="flex:1">From<input type="time" name="start" required></label><label class="field" style="flex:1">To<input type="time" name="end" required></label></div><label class="field">Room<input name="room" maxlength="20"></label><button class="btn main">Add class</button></form>${S.extras.length ? `<h3>Added by you</h3><ul class="list" style="background:var(--well)">${S.extras.map((x, i) => `<li class="doc" style="grid-template-columns:1fr auto"><span><b>${esc(course(x.course).name)}</b><small>${short(x.date)}, ${t12(x.start)}</small></span><button class="x" data-do="xdrop" data-a="${i}" aria-label="Remove">×</button></li>`).join("")}</ul>` : ""}`); },
+  ics() { const n = getPlan().list.filter(x => x.date >= today() && x.status !== "X").length; sheet("Calendar file", "", `<p>${pl(n, "class", "classes")} from today to ${short(B().term.classesEnd)}, with rooms, faculty and session topics. Open the file in Outlook, Google Calendar or your phone's calendar.</p><p class="soft">It's a snapshot. If the timetable changes, remove the old one and save again.</p><button class="btn main" data-do="icsSave">Save calendar file</button>`); },
+  share() { sheet("Share with a batchmate", "", `<p>They open this dashboard, drop the file in, and pick their own name. Their timetable, elective and courses fill in.</p><p><b>In the file:</b> the batch list with emails and SAP IDs, timetables, electives, course plans and the calendar.</p><p><b>Left out:</b> your attendance, marks, files, links and mail.</p><p class="soft">It has ${B().people.length} people's details, so send it to batchmates only.</p><button class="btn main" data-do="shareSave">Save batch pack</button>`); },
+  links() { const L = S.me.links || []; sheet("My links", "", `<ul class="list" style="background:var(--well)">${L.map((l, i) => `<li class="doc" style="grid-template-columns:1fr auto"><a href="${esc(l.u)}" target="_blank" rel="noopener"><b>${esc(l.n)}</b><small>${esc(l.u.replace(/^https?:\/\//, ""))}</small></a><button class="x" data-do="ldrop" data-a="${i}" aria-label="Remove ${esc(l.n)}">×</button></li>`).join("") || '<li class="doc" style="display:block">SAP portal, student portal, library, Teams. Save the ones you keep hunting for.</li>'}</ul><form data-form="link" style="display:grid;gap:8px"><input name="n" required maxlength="60" placeholder="Name, like SAP portal" aria-label="Name"><input name="u" type="url" required placeholder="https://" aria-label="Address"><button class="btn main">Save link</button></form>`); },
+  claude() { const url = new URL("SETUP-WITH-CLAUDE.md", location.href).href, t = `Help me set up my College dashboard. Read the guide at ${url} first. Then ask me for the files you need (batch list, Broad Timetable, elective list, course outlines, academic calendar), read them, and give me back one courses file or pack I can drop into the dashboard. Tell me about anything in the files that looks wrong or doesn't match.`; sheet("Set up with Claude", "", `<p>Claude can read course outlines and scanned calendars that this page can't. It asks for your files and gives back one file to drop in here.</p><textarea rows="7" readonly aria-label="Prompt">${esc(t)}</textarea><button class="btn main" data-do="copy" data-a="${esc(t)}">Copy this for Claude</button>`); }
+};
+
+/* ---------- search ---------- */
+function find() {
+  const d = sheet("Search", "", `<input type="search" id="sq" placeholder="A person, file, course or tool" aria-label="Search everything" autocomplete="off"><ul class="list" id="sr" style="background:var(--well)"></ul>`), q = $("#sq");
+  const go = () => {
+    const v = q.value.trim(), w = norm(v).split(" "), hit = s => w.every(x => norm(s).includes(x)), li = (a, b, r, t, s) => `<li><button class="doc" data-do="${a}" data-a="${esc(b)}"><span class="r">${r}</span><span><b>${esc(t)}</b>${s ? `<small>${esc(s)}</small>` : ""}</span></button></li>`;
+    $("#sr").innerHTML = !v ? "" : [...B().courses.filter(c => hit(c.name + " " + (c.aliases || []).join(" "))).slice(0, 3).map(c => li("course", c.id, `<span class="paper" style="--p:${paper(c.id)};margin:0"></span>`, c.name, "Course")), ...B().people.filter(p => matches(p, v)).slice(0, 7).map(p => li("person", uid(p), esc(p.roll || "?"), p.name, "")), ...docs.filter(x => hit(x.p)).slice(0, 6).map(x => li("doc", x.p, esc(ext(x.p)), docName(x.p), course(x.course || "").name || "File")), ...TOOLS.filter(([, n]) => hit(n)).map(([k, n]) => li("tool", k, "", n, "Tool"))].join("") || '<li class="doc" style="display:block">Nothing found.</li>';
+  };
+  q.oninput = go; q.onkeydown = e => { if (e.key === "Enter") $("#sr button", d)?.click(); }; q.focus();
+}
+
+/* ---------- bringing files in ---------- */
+async function take(files) {
+  const got = [], bad = [], notes = [], said = [];
+  toast(`Reading ${pl(files.length, "file")}…`);
+  for (const f of files) try { got.push({ name: f.name, ...await readFile(f.name, new Uint8Array(await f.arrayBuffer())) }); } catch (e) { bad.push(`${f.name}: ${e.message}`); }
+  for (const g of got.sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type))) {
+    const d = g.data;
+    if (g.type === "pack" || g.type === "batch") {
+      const nb = g.type === "pack" ? d.batch : d; if (!Array.isArray(nb?.people) || !Array.isArray(nb.courses) || !nb.grids || !nb.term?.start) { bad.push(`${g.name}: this pack is damaged or from another app`); continue; }
+      if (S.batch?.people.length && !confirm(d.state?.marks || d.state?.sap ? `Restore ${g.name}? It replaces everything here, including your attendance and marks.` : `Replace the batch data here with ${g.name}? Your attendance and marks stay.`)) continue;
+      S.batch = { ...emptyBatch(), ...nb, calendar: nb.calendar || [], electives: nb.electives || [] };
+      if (g.type === "pack") { S.me = { ...S.me, ...d.me }; if (d.state?.look) look.set(d.state.look), S.step = 0; for (const k of ["marks", "extras", "tasks", "got", "sap", "feed", "hide"]) if (d.state?.[k]) S[k] = k === "feed" ? cleanFeed(d.state[k]) : d.state[k]; }
+      said.push(`${pl(nb.people.length, "person", "people")} and ${pl(nb.courses.length, "course")}`);
+    }
+    if (["courses", "people", "timetable", "electives"].includes(g.type)) {
+      const r = addTo(S.batch ||= emptyBatch(), g, notes); r.bad ? bad.push(`${g.name}: ${r.bad}`) : said.push(r.said);
+      if (r.id) { const move = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => [f(k), v])); S.marks = move(S.marks, k => { const a = k.split("|"); a[2] = r.id(a[2]); return a.join("|"); }); S.got = move(S.got, r.id); for (const e of S.extras) e.course = r.id(e.course); }
+    }
+    if (g.type === "attendance") { const p = me(); if (d.missing) notes.push(`${pl(d.missing, "row")} of the SAP report couldn't be read.`); if (!p && byId(d.sap)) S.me.who = uid(byId(d.sap)); if (p?.sap && d.sap && p.sap !== d.sap && !confirm(`This attendance report is for SAP ID ${d.sap}, not you. Use it anyway?`)) continue; S.sap = d; said.push(`${d.rows.length} classes from SAP`); }
+    if (g.type === "mail") said.push(takeFeed(d) ? `${pl(d.items.length, "item")} from mail` : "mail items you already have");
+  }
+  if (!said.length && !bad.length && !notes.length) return toast("Nothing changed.");
+  if (S.batch && !S.batch.term) S.batch.term = newTerm(today(), P.addDays(today(), 100));
+  await save("batch", "me", "marks", "extras", "tasks", "got", "sap", "feed", "hide", "step"); navigator.storage?.persist?.(); useDocs(S.me.docs); people();
+  if (got.length) { const a = got.some(g => g.type === "attendance") && me(); go(setting() ? "start" : a ? "attendance" : view === "setup" && got.some(g => g.type === "pack") ? "today" : view); }
+  if (bad.length || notes.length) toastEl.hidden = true, sheet(bad.length ? "Some files didn't go in" : "Worth checking", "", `${said.length ? `<p>Added ${esc(said.join(", "))}.</p>` : ""}<ul style="display:grid;gap:8px">${[...bad, ...notes].map(x => `<li>${esc(x)}</li>`).join("")}</ul>`); else toast(`Added ${said.join(", ")}.`);
+}
+const people = () => { $("#plist2")?.remove(); if (!B()) return; const d = Object.assign(document.createElement("datalist"), { id: "plist2" }); d.innerHTML = B().people.map(p => `<option value="${esc(p.roll || p.sap || p.email)}">${esc(p.name)}</option>`).join(""); document.body.append(d); };
+const who = v => { const q = norm(v); return B().people.find(p => q && [p.roll, p.sap, p.email].some(x => x && norm(x) === q)) || (x => x.length === 1 ? x[0] : null)(B().people.filter(p => q && matches(p, v))); };
+
+/* ---------- moving around ---------- */
+const TABS = [["today", "Today"], ["week", "Week"], ["people", "People"], ["files", "Files"], ["attendance", "Attendance"]], VIEWS = { today: todayView, week: weekView, people: peopleView, files: filesView, attendance: attendanceView, setup: setupView, start: startView };
+function drawRail() {
+  const r = $("#rail"), on = String(!setting()), i = TABS.findIndex(([k]) => k === view), nav = ([k, n], c = "") => `<button class="nav ${c}" data-do="go" data-a="${k}">${ICON[k]}<span>${n}</span></button>`;
+  if (r.dataset.on !== on) { r.dataset.on = on; r.innerHTML = `<button class="logo" data-do="today" aria-label="Go to today">${ticketSvg()}</button>` + (on === "true" ? `<div class="tabs glass"><i class="glide"></i>${TABS.map(t => nav(t)).join("")}</div>${nav(["setup", "Settings"], "last")}<button class="look glass" data-do="find" aria-label="Search everything">${ICON.find}</button>` : ""); }
+  for (const b of $$(".nav", r)) b.dataset.a === view ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  r.classList.remove("tuck"); r.classList.toggle("none", i < 0); if (i >= 0) r.style.setProperty("--i", i);
+}
+function render() {
+  if (setting()) view = "start"; else if (view === "start") { view = "today"; history.replaceState(null, "", "#today"); } plan = null; if (view !== "people") endPick();
+  drawRail(); VIEWS[view]();
+}
+function go(v, push = true) {
+  view = VIEWS[v] ? v : "today"; week0 = null; if (push && location.hash !== "#" + view) history.pushState(null, "", "#" + view);
+  const f = () => { render(); scrollTo(0, 0); }, h = document.documentElement; if (look.calm() || !document.startViewTransition || document.hidden) return f();
+  h.classList.add("paging"); const t = document.startViewTransition(f); t.ready.catch(() => { }); t.finished.catch(() => { }).finally(() => h.classList.remove("paging")); // a resize mid-way cancels it
+}
+// The floating bar on phones: shrinks to the current tab while you scroll down, and the highlight follows a finger slid along it.
+{
+  const r = $("#rail"), phone = matchMedia("(max-width:700px)"); let y0 = 0, x0 = null, slid = false;
+  addEventListener("scroll", () => { const d = scrollY - y0; if (Math.abs(d) < 8) return; y0 = scrollY; r.classList.toggle("tuck", d > 0 && y0 > 120 && phone.matches && !r.classList.contains("none")); }, { passive: true });
+  r.addEventListener("focusin", e => { if (e.target.matches(":focus-visible")) r.classList.remove("tuck"); });
+  const at = x => { const t = $(".tabs", r).getBoundingClientRect(); return Math.max(0, Math.min(TABS.length - 1, (x - t.left) / t.width * TABS.length - .5)); };
+  r.addEventListener("pointerdown", e => { slid = false; x0 = e.target.closest(".tabs") && phone.matches && !r.classList.contains("tuck") ? e.clientX : null; });
+  r.addEventListener("pointermove", e => { if (x0 == null || !slid && Math.abs(e.clientX - x0) < 8) return; if (!slid) { slid = true; r.setPointerCapture(e.pointerId); r.classList.add("slide"); r.classList.remove("none"); } r.style.setProperty("--i", at(e.clientX)); });
+  const end = e => { if (x0 == null) return; x0 = null; r.classList.remove("slide"); if (slid) e.type === "pointerup" ? (look.buzz(8), go(TABS[Math.round(at(e.clientX))][0])) : drawRail(); };
+  r.addEventListener("pointerup", end); r.addEventListener("pointercancel", end);
+  r.addEventListener("click", e => { if (slid) { slid = false; e.stopPropagation(); } }, true);
+}
+addEventListener("popstate", e => { $("#sheet").close(); if (S.step && e.state?.step) S.step = e.state.step; go(location.hash.slice(1) || "today", false); });
+
+let installer = null; addEventListener("beforeinstallprompt", e => { e.preventDefault(); installer = e; if (view === "setup" || S.step === 4) render(); });
+const DO = {
+  go: a => { if (a === view && $("#rail").classList.contains("tuck")) return $("#rail").classList.remove("tuck"); $("#sheet").close(); go(a); }, today: () => { if (view !== "today") { sel = today(); return go("today"); } tape?.to(tapeDay(today())); }, day: a => tape.to(a),
+  mark: (a, b) => mark(b, a), doc: a => openDoc(a), find, close: () => $("#sheet").close(), tool: (a, b) => TOOL[a](b.dataset.n), claude: () => TOOL.claude(),
+  step: a => step(+a), finish, next: () => { if ($$("#view input[type=url]").some(i => !i.reportValidity())) return; S.step < 4 ? step(S.step + 1) : finish(); }, iAm: a => { S.me.who = a; save("me"); scrollTo(0, 0); render(); $("#view h1").focus({ preventScroll: true }); }, notMe: () => { delete S.me.who; save("me"); render(); $("#whoq")?.focus(); },
+  course: (a, b) => morph(b.closest(".ticket,.mini"), () => courseSheet(a, b.dataset.n)), person: a => personSheet(a), sharePerson: a => sharePeople([a]), pickOn: () => { picking = true; drawPicks(); }, pickEnd: endPick, pickCopy: () => copy(cards([...picked]), copied(picked.size)), pickShare: () => sharePeople([...picked]), copy: a => copy(a, a.includes("@") ? `${pl(a.split("; ").length, "address", "addresses")} copied.` : "Copied."),
+  moreNext: () => { allNext = !allNext; drawNext(); }, seen: () => { S.me.fresh = 0; save("me"); }, drop: a => { const [k, ...r] = a.split(":"), v = r.join(":"); if (k === "task") { S.tasks.splice(+v, 1); save("tasks"); } else { S.hide.push(v); save("hide"); } render(); },
+  wk: a => { const base = week0; go("week", false); week0 = +a ? P.addDays(base, +a) : null; if (!+a) sel = tapeDay(today()); weekView(); }, pall: () => peopleRows(true),
+  freeWith: a => TOOL.free(a), freeDrop: a => { circle = circle.filter(x => x !== a); if (!circle.length) circle = [S.me.who]; TOOL.free(); }, freeClear: () => { circle = [S.me.who]; TOOL.free(); }, addGroup: k => { const u = me(); for (const p of B().people) if (p[k] && p[k] === u[k] && (k !== "sg" || p.div === u.div) && !circle.includes(uid(p))) circle.push(uid(p)); TOOL.free(); },
+  xdrop: a => { S.extras.splice(+a, 1); save("extras"); render(); TOOL.extra(); }, ldrop: a => { S.me.links.splice(+a, 1); save("me"); TOOL.links(); },
+  pick: () => $("#pick").click(), paste: async () => { try { const t = await navigator.clipboard.readText(); await take([new File([t], "From the Mail dashboard.json")]); } catch { toast("Couldn't read the clipboard. In the Mail dashboard, press Copy for College first."); } },
+  connect: async () => { try { S.dir = await showDirectoryPicker({ id: "college", mode: "read" }); await save("dir"); await scan(); render(); toast(`Connected. ${pl(docs.length, "file")} found.`); } catch (e) { if (e.name !== "AbortError") toast("Couldn't open that folder: " + e.message); } },
+  reconnect: async () => { if (await S.dir.requestPermission({ mode: "read" }) === "granted") { await scan(); render(); } },
+  allP: () => { for (const x of getPlan().list) if (held(x) && !x.status) S.marks[x.key] = "P"; save("marks"); render(); },
+  clash: () => copy(`Dear Sir/Madam,\n\nMy attendance in the SAP report doesn't match the classes below. Could you please check them?\n\n${getPlan().list.filter(x => x.conflict).map(x => `- ${course(x.course).name}, ${short(x.date)}, ${t12(x.start)}: I was ${x.mark === "P" ? "present" : "absent"}; the report shows ${x.sap === "P" ? "present" : "absent"}`).join("\n")}\n\n${me().name}\n${me().roll}, SAP ID ${me().sap}`, "Message copied."),
+  icsSave: () => download("classes.ics", P.ics(getPlan().list.filter(x => x.date >= today()), B().courses, me()), "text/calendar"),
+  shareSave: () => download(`${B().term.name} batch pack.json`, JSON.stringify({ ...B(), v: 1, kind: "batch" })),
+  backup: () => download(`College dashboard ${today()}.json`, JSON.stringify({ v: 1, kind: "pack", batch: S.batch, me: S.me, state: { marks: S.marks, extras: S.extras, tasks: S.tasks, got: S.got, sap: S.sap, feed: S.feed, hide: S.hide, look: look.v } })),
+  wipe: async () => { if (!confirm("Erase your timetable, attendance, marks and batch data from this browser? This can't be undone. Files in your folder aren't touched.")) return; await tx("readwrite", s => s.clear()); localStorage.removeItem("look"); location.hash = ""; location.reload(); },
+  install: async () => { await installer.prompt(); installer = null; render(); }
+};
+document.addEventListener("click", e => { const b = e.target.closest("[data-do]"); if (b) DO[b.dataset.do]?.(b.dataset.a, b); else if (e.target === $("#sheet")) $("#sheet").close(); });
+document.addEventListener("submit", e => {
+  const k = e.target.dataset.form; if (!k) return; e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+  if (k === "task") { S.tasks.push({ title: f.title.trim(), date: f.date }); save("tasks"); drawNext(); drawDay(); }
+  if (k === "extra") { if (f.end <= f.start) return toast("The class has to end after it starts."); S.extras.push({ ...f, faculty: P.week(B(), me()).find(c => c.course === f.course)?.faculty || "" }); save("extras"); $("#sheet").close(); sel = tapeDay(f.date); render(); toast("Class added."); }
+  if (k === "link") { if (!/^https?:\/\//.test(f.u)) return toast("Links start with https://"); (S.me.links ||= []).push(f); save("me"); TOOL.links(); }
+  if (k === "freeAdd") { const p = who(f.who); p ? TOOL.free(uid(p)) : toast("Pick one person. Try a roll number."); }
+  if (k === "addMe") { const name = f.name.trim(), roll = f.roll.trim().toUpperCase(); if (!norm(name)) return toast("Type your name."); const n = { sap: "", roll, name, div: roll.replace(/-?\d+$/, ""), sg: "", cee: "", email: "", prog: "" }; if (!B().people.some(p => uid(p) === uid(n))) B().people.push(n); save("batch"); people(); DO.iAm(uid(n)); }
+  if (k === "who") { const p = who(f.who); if (!p) return toast("No single match. Use your roll number or SAP ID."); S.me.who = uid(p); save("me"); sel = today(); go("today"); toast(`Hello, ${p.name.split(" ")[0]}.`); }
+});
+document.addEventListener("change", e => {
+  if (e.target.matches("[data-look]")) { look.set({ [e.target.name]: e.target.value }); look.buzz(10); const x = $("#sample"); if (x) x.innerHTML = sample(); return; }
+  const k = e.target.dataset.change, v = e.target.value; if (!k) return;
+  if (k === "myDiv" || k === "myEl") { const p = me(); if (k === "myDiv") p.div = v; else if (v) p.el = v.split(" "); else delete p.el; S.me.who = uid(p); save("batch", "me"); render(); $(`[data-change=${k}]`).focus(); return; }
+  if (k === "weekOf") { weekOf = v; weekView(); } if (k === "pdiv") { pf.div = v; peopleRows(); } if (k === "pel") { pf.el = v; peopleRows(); } if (k === "fc") { ff.c = v; fileRows(); } if (k === "mcourse") TOOL.marks(v);
+  if (k === "odWeb" || k === "mail") { if (v && !/^https:\/\//.test(v)) return toast("That address should start with https://"); S.me[k] = v.trim().replace(/\/+$/, ""); save("me"); toast("Saved."); }
+  if (k === "min") { S.me.min = Math.min(100, Math.max(1, +v || 80)); save("me"); toast("Saved."); }
+});
+$("#pick").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) take(f); };
+addEventListener("dragover", e => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); document.body.classList.add("over"); } });
+addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("over"); });
+addEventListener("drop", e => { document.body.classList.remove("over"); if (!e.dataTransfer?.files.length) return; e.preventDefault(); take([...e.dataTransfer.files]); });
+addEventListener("keydown", e => { if (setting()) return; if (e.key === "Escape" && picking && !$("#sheet").open) return endPick(); const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName); if ((e.key === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !typing)) { e.preventDefault(); find(); } else if (view === "today" && !typing && !$("#sheet").open && document.activeElement !== $("#tape") && /^Arrow(Left|Right)$/.test(e.key)) $("#tape").dispatchEvent(new KeyboardEvent("keydown", { key: e.key })); });
+
+/* ---------- start ---------- */
+history.scrollRestoration = "manual";
+let lastDay = today();
+const found = () => JSON.stringify([access, S.feed?.at, S.me.docs]);
+async function refresh() { if (document.hidden || setting()) return; const was = found(); await scan(); if (today() !== lastDay) { lastDay = sel = today(); render(); } else if (found() !== was) render(); else if (view === "today" && sel === today()) $("#dayS").textContent = summary(sel); }
+(async () => {
+  for (const k of Object.keys(S)) { const v = await tx("readonly", s => s.get(k)).catch(() => undefined); if (v !== undefined) S[k] = v; }
+  // On your own machine, a pack in private/ loads by itself the first time.
+  if (!S.batch && ["localhost", "127.0.0.1"].includes(location.hostname)) try { const r = await fetch("private/my.pack.json"); if (r.ok) { const p = await r.json(); S.batch = p.batch; S.me = p.me; if (p.state?.feed) S.feed = cleanFeed(p.state.feed); await save("batch", "me", "feed"); } } catch { }
+  if (S.dir) access = await S.dir.queryPermission({ mode: "read" }).catch(() => "");
+  useDocs(S.me.docs); people(); view = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : look.v.open; render();
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { });
+  // Files shared to the installed app from the phone's share menu
+  if (new URLSearchParams(location.search).has("shared")) { history.replaceState(null, "", location.pathname + location.hash); const c = await caches.open("inbox"), fs = []; for (const k of await c.keys()) { const r = await c.match(k); fs.push(new File([await r.blob()], decodeURIComponent(r.headers.get("x-name") || "shared"))); await c.delete(k); } if (fs.length) take(fs); }
+  document.addEventListener("visibilitychange", refresh); setInterval(refresh, 6e4); refresh();
+})();

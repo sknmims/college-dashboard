@@ -1,0 +1,7 @@
+private/
+*.xls
+*.xlsx
+*.pdf
+*.docx
+*.pack.json
+node_modules/

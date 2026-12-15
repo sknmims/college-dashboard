@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Timetable, attendance, batch directory, course files and deadlines for one trimester. Your data stays on your device.">
+<title>College dashboard</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#eceef1" data-t="light" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" data-t="dark" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="look.js"></script>
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<nav class="rail" aria-label="Pages" id="rail"></nav>
+<main id="view" tabindex="-1"></main>
+<dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+<p id="toast" role="status" aria-live="polite" hidden></p>
+<input type="file" id="pick" multiple hidden accept=".xls,.xlsx,.csv,.pdf,.json">
+<script type="module" src="app.js"></script>
+<noscript>This dashboard needs JavaScript.</noscript>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "id": "./", "name": "College dashboard", "short_name": "College", "description": "Timetable, attendance, batch directory and course files for one trimester.",
+  "start_url": "./", "scope": "./", "display": "standalone", "background_color": "#000000", "theme_color": "#eceef1",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Find someone", "url": "./#people" }, { "name": "Attendance", "url": "./#attendance" }, { "name": "Files", "url": "./#files" }
+  ],
+  "share_target": { "action": "./share", "method": "POST", "enctype": "multipart/form-data", "params": { "files": [{ "name": "files", "accept": ["application/pdf", ".pdf", "application/json", ".json", "text/plain", "application/vnd.ms-excel", ".xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"] }] } }
+}
