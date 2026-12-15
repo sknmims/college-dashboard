@@ -85,4 +85,24 @@ if (process.argv[2]) {
   const id = useCourses(b, [{ id: "cf", name: "Corporate Finance" }]);
   assert.deepEqual([b.grids.H.cells[0][3], b.grids.H.cells[1][3], b.people[0].el[0], id("cf-17"), b.courses.map(c => c.id).join()], ["cf", "yoga-4", "cf", "cf", "cf,yoga-4"]);
 }
+{ // phone and PC sync: combining two devices, and locking
+  const { merge, mergeAll, lock, unlock, nameOf, cleanSync, same } = await import("../lib/sync.js"), base = { marks: { a: "P", b: "P" }, hide: ["x"], tasks: [{ title: "old" }], me: { min: 80, links: [] }, sap: { rows: [1] }, feed: { at: "1" }, docs: [{ p: "1" }] };
+  const pc = { ...base, marks: { a: "A", b: "P", c: "P" }, hide: ["x", "pc"], tasks: [], feed: { at: "3" }, docs: [{ p: "1" }, { p: "2" }] }, ph = { ...base, marks: { a: "P", d: "E" }, hide: ["x", "ph"], tasks: [{ title: "old" }, { title: "new" }], me: { min: 75, links: [] }, sap: { rows: [1, 2] }, feed: { at: "2" } };
+  const want = { marks: { a: "A", c: "P", d: "E" }, hide: ["pc", "ph", "x"], tasks: [{ title: "new" }], me: { min: 75, links: [] }, sap: { rows: [1, 2] }, feed: { at: "3" }, docs: [{ p: "1" }, { p: "2" }] };
+  for (const [m, t] of [[pc, ph], [ph, pc]]) { const o = mergeAll(base, m, t); o.hide.sort(); for (const k in want) assert.deepEqual(o[k], want[k], k); } // both orders agree, nothing is lost, deletes stay deleted
+  const empty = { me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [] }, first = mergeAll(undefined, empty, pc); for (const k in pc) assert(same(first[k], pc[k]), "an empty new device takes everything and wipes nothing: " + k);
+  { // a phone with the timetable from before the outlines: it takes the PC's courses, and its marks, marks to come and own entry move along
+    const { planOf, takePlan } = await import("../lib/sync.js"), P = (id, more) => ({ v: 1, term: { start: "x" }, calendar: [], electives: [], grids: { H: { cells: [[1, "08:30", "09:50", id, ""]] } }, courses: [{ id, name: "Corporate Finance", ...more }], people: [{ name: "Me", div: "H", el: [id, "A"] }, { name: "Other", div: "B", el: [id, "B"] }] });
+    const side = (b, mark) => ({ me: { who: "me|H" }, marks: mark, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], plan: planOf(b), self: b.people[0] }), old = P("cf-17"), neu = P("cf", { evaluation: [1, 2, 3] });
+    const A = side(neu, { "d|1|cf": "P" }), Z = side(old, { "d|2|cf-17": "A" });
+    for (const o of [mergeAll(undefined, A, Z), mergeAll(undefined, Z, A), mergeAll(Z, { ...Z, marks: { ...Z.marks, "d|1|cf-17": "P" } }, side(neu, { "d|2|cf": "A" }))]) { assert.deepEqual(Object.fromEntries(Object.entries(o.marks).sort()), { "d|1|cf": "P", "d|2|cf": "A" }); assert.equal(o.plan.courses[0].id, "cf"); assert.deepEqual(o.self.el, ["cf", "A"]); }
+    const b = takePlan(old, old.people[0], mergeAll(undefined, Z, A)); assert.deepEqual([b.grids.H.cells[0][3], b.people[1].el[0], b.people[0].el[0], b.people.length, b.v], ["cf", "cf", "cf", 2, 1]);
+    assert(!JSON.stringify(mergeAll(undefined, A, Z)).includes("Other"), "other people never leave the device");
+    const moved = mergeAll(A, { ...A }, { ...A, me: { who: "me|B" }, self: { ...A.self, div: "B" } }), nb = takePlan(neu, neu.people[0], moved); assert.equal(moved.me.who, "me|B"); assert.deepEqual(nb.people.map(p => p.div), ["B", "B"]); // a changed division follows too
+  }
+  assert.equal(merge({ a: 1 }, {}, { a: 2 }).a, 2); assert.equal(merge({ a: 1 }, { a: 2 }, {}).a, 2); assert.equal(merge(1, 2, 3), 2); // changed beats deleted; a clash keeps this device
+  assert(same({ a: 1, b: undefined }, { a: 1 }) && same({ a: 1, b: 2 }, { b: 2, a: 1 }) && same(null, undefined));
+  const s = "s".repeat(43), t = await lock(s, "Ünï ✓"); assert.equal(await unlock(s, t), "Ünï ✓"); await assert.rejects(unlock("t".repeat(43), t)); assert.match(await nameOf(s), /^[0-9a-f]{64}$/);
+  const ok = { url: "https://abc.supabase.co", key: "sb_publishable_abcdefgh", secret: s }; assert.deepEqual(cleanSync({ kind: "sync", ...ok }), ok); for (const bad of [{ url: "https://evil.example" }, { secret: "short" }, { key: "" }]) assert.throws(() => cleanSync({ ...ok, ...bad }));
+}
 console.log("All checks passed");

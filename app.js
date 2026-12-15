@@ -1,5 +1,6 @@
 import { readFile, cleanFeed, findCourse, addTo, emptyBatch, newTerm, ORDER, norm, pl, uid } from "./lib/parse.js";
 import * as P from "./lib/plan.js";
+import { SHARED, ask, lock, mergeAll, nameOf, planOf, renamed, same, takePlan, unlock } from "./lib/sync.js";
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -13,8 +14,9 @@ const PAPERS = ["#ffd65c", "#8fe0a8", "#8ccbff", "#ffa95c", "#ffa3c4", "#c3b1ff"
 /* ---------- storage: one key-value store on this device ---------- */
 const idb = new Promise((ok, no) => { const r = indexedDB.open("college", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const tx = async (mode, f) => { const s = (await idb).transaction("kv", mode).objectStore("kv"), r = f(s); return new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); };
-const S = { batch: null, me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], dir: null, step: 0 };
-const save = (...ks) => { plan = null; return Promise.all(ks.map(k => tx("readwrite", s => s.put(S[k], k)))).catch(e => toast("Couldn't save on this device: " + e.message)); };
+const S = { batch: null, me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], dir: null, step: 0, sync: null };
+const put = (...ks) => { plan = null; return Promise.all(ks.map(k => tx("readwrite", s => s.put(S[k], k)))).catch(e => toast("Couldn't save on this device: " + e.message)); };
+const save = (...ks) => { if (ks.some(k => k === "batch" || SHARED.includes(k))) syncSoon(); return put(...ks); };
 
 /* ---------- what's true right now ---------- */
 let plan = null, view = "today", sel = today(), week0 = null, weekOf = "me", docs = [], access = "";
@@ -64,13 +66,38 @@ const download = (name, text, type = "application/json") => { const a = Object.a
 const docName = p => p.split("/").at(-1).replace(/\.\w+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim(), ext = p => /\.(\w+)$/.exec(p)?.[1].toLowerCase() || "";
 const docsFor = (cid, n) => docs.filter(d => d.course === cid && d.sessions.includes(n));
 function useDocs(list) { docs = (list || []).map(d => ({ ...d, course: P.fileCourse(B()?.courses || [], d.p)?.id || "", sessions: /^Course Outlines\//i.test(d.p) ? [] : P.fileSessions(d.p.split("/").at(-1)) })); }
-const FEED_DIR = "College dashboard", FEED_FILE = "mail-feed.json";
+const FEED_DIR = "College dashboard", FEED_FILE = "mail-feed.json", SYNC_FILE = "College sync.json";
+const canDir = "showDirectoryPicker" in window, phone = /Android/i.test(navigator.userAgent);
 async function scan() {
   if (!S.dir) return; access = await S.dir.queryPermission({ mode: "read" }); if (access !== "granted") return;
   const out = [], walk = async (h, pre) => { for await (const [name, e] of h.entries()) { if (/^(\.|~\$|desktop\.ini$)/i.test(name) || !pre && name === FEED_DIR) continue; if (e.kind === "directory") await walk(e, pre + name + "/"); else { const f = await e.getFile(); out.push({ p: pre + name, s: f.size, t: f.lastModified }); } } };
   try { await walk(S.dir, ""); if (JSON.stringify(out) !== JSON.stringify(S.me.docs)) { S.me.docs = out; await save("me"); } } catch { access = "lost"; }
   try { const f = await (await (await S.dir.getDirectoryHandle(FEED_DIR)).getFileHandle(FEED_FILE)).getFile(); takeFeed(cleanFeed(JSON.parse(await f.text()))); } catch { /* no feed yet */ }
+  if (!S.sync) try { const f = await (await (await S.dir.getDirectoryHandle(FEED_DIR)).getFileHandle(SYNC_FILE)).getFile(), g = await readFile(SYNC_FILE, new Uint8Array(await f.arrayBuffer())); if (g.type === "sync") { S.sync = g.data; await put("sync"); } } catch { /* not set up */ }
   useDocs(S.me.docs);
+}
+/* Phone and PC sync: get what the other device saved, combine it with what's here, send back the result. */
+let syncing = false, syncT, syncErr = "";
+const syncSoon = () => { clearTimeout(syncT); syncT = setTimeout(sync, 800); }, synced = () => !!S.sync?.at, fromPC = () => synced() && !S.dir;
+const editing = () => $("#sheet").open || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName);
+async function sync() {
+  const c = S.sync; if (!c?.secret || syncing || setting()) return; syncing = true; let moved = false;
+  try {
+    const i = await nameOf(c.secret);
+    for (let n = 1; ; n++) {
+      const [got] = await ask(c, "sync_get", { i, seen: c.v || 0 }), v = got?.v ?? (c.v || 0), theirs = got ? JSON.parse(await unlock(c.secret, got.data)) : c.base || {};
+      // Nothing waits between here and "base", so a tap in the meantime can't get lost.
+      const live = access === "granted", { docs: own, ...mine } = S.me, self = me(), out = mergeAll(c.base, { ...S, plan: planOf(S.batch), self, me: mine, docs: live && !same(own, c.sent) ? own : c.base?.docs }, theirs);
+      const text = JSON.stringify(out), next = { ...out, me: { ...out.me, docs: live ? own : out.docs ?? own } }, ks = SHARED.filter(k => !same(S[k], next[k]));
+      if (!same(planOf(S.batch), out.plan) || !same(self, out.self)) { ks.push("batch"); next.batch = takePlan(S.batch, self, out); }
+      if (ks.length && editing()) break; // don't swap things out under someone's fingers; the next round does it
+      for (const k of ks) S[k] = next[k]; if (ks.length) { moved = true; await put(...ks); }
+      let to = v; if (!same(JSON.parse(text), theirs)) { to = await ask(c, "sync_put", { i, was: v, d: await lock(c.secret, text) }); if (to == null) { if (n < 4) continue; throw Error("the store didn't take it"); } }
+      Object.assign(c, { v: to, base: JSON.parse(text), at: Date.now() }, live && { sent: JSON.parse(JSON.stringify(own ?? null)) }); await put("sync"); break;
+    }
+    syncErr = "";
+  } catch (e) { syncErr = !navigator.onLine ? "you're offline" : e.name === "TypeError" ? "the sync store can't be reached, and it may be paused" : e.message || e.name; }
+  syncing = false; if (moved) { useDocs(S.me.docs); people(); render(); }
 }
 function takeFeed(f) {
   if (S.feed && f.at <= S.feed.at) return false;
@@ -275,12 +302,12 @@ function fileRows() {
   const q = norm(ff.q), hit = s => !q || q.split(" ").every(w => norm(s).includes(w)), have = new Set(docs.map(d => norm(docName(d.p))));
   const mail = (S.feed?.files || []).filter(f => !have.has(norm(docName(f.name))) && !S.hide.includes("file " + f.link + f.name) && hit(f.name + f.course) && (!ff.c || findCourse(B().courses, f.course)?.id === ff.c));
   const groups = [...mine(), ...B().courses.filter(c => !mine().includes(c)), { id: "", name: "Everything else" }].map(c => [c, docs.filter(d => d.course === c.id && (!ff.c || ff.c === c.id) && hit(d.p + " " + c.name)).sort((a, b) => (a.sessions[0] || 0) - (b.sessions[0] || 0) || a.p.localeCompare(b.p))]).filter(([, d]) => d.length);
-  $("#flist").innerHTML = (mail.length ? `<section class="group"><h2>${access === "granted" ? "In your mail, not in your folder yet" : "Files in your mail"}</h2>${access === "granted" ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 40).map(f => `<li class="fromMail"><a class="doc" ${f.link ? `href="${esc(f.link)}" target="_blank" rel="noopener"` : ""}><span class="r">${esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([findCourse(B().courses, f.course)?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small></span></a><button class="x" data-do="drop" data-a="${esc("file:file " + f.link + f.name)}" aria-label="Remove ${esc(f.name)} from this list" title="Remove from this list">×</button></li>`).join("")}</ul></section>` : "")
+  $("#flist").innerHTML = (mail.length ? `<section class="group"><h2>${access === "granted" || fromPC() ? "In your mail, not in your folder yet" : "Files in your mail"}</h2>${access === "granted" || fromPC() ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 40).map(f => `<li class="fromMail"><a class="doc" ${f.link ? `href="${esc(f.link)}" target="_blank" rel="noopener"` : ""}><span class="r">${esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([findCourse(B().courses, f.course)?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small></span></a><button class="x" data-do="drop" data-a="${esc("file:file " + f.link + f.name)}" aria-label="Remove ${esc(f.name)} from this list" title="Remove from this list">×</button></li>`).join("")}</ul></section>` : "")
     + groups.map(([c, ds]) => `<section class="group"><h2>${c.id ? `<span class="paper" style="--p:${paper(c.id)}"></span>` : ""}${esc(c.name)}</h2><ul class="list">${ds.map(d => `<li><button class="doc" data-do="doc" data-a="${esc(d.p)}"><span class="r">${d.sessions.length ? d.sessions[0] + (d.sessions.length > 1 ? "-" + d.sessions.at(-1) : "") : ""}</span><span><b>${esc(docName(d.p))}</b><small>${esc([d.sessions.length ? "Session " + d.sessions.join(", ") : "", ext(d.p), d.p.split("/").slice(0, -1).join(", ")].filter(Boolean).join(", "))}</small></span></button></li>`).join("")}</ul></section>`).join("") || `<p class="soft" style="margin-top:20px">${docs.length ? "No file matches that." : "Connect your college folder in Settings and its files show up here, sorted by course and session."}</p>`;
 }
 function filesView() {
-  $("#view").innerHTML = `<div class="top"><h1>Files</h1><small>${pl(docs.length, "file")}${S.dir ? access === "granted" ? ", live from your folder" : "" : ""}</small></div>
-  ${access !== "granted" && "showDirectoryPicker" in window ? `<p class="note">${S.dir ? "Your browser needs a tap to read the folder again." : "Connect your trimester folder to see which files you already have."}<br><button class="btn" data-do="${S.dir ? "reconnect" : "connect"}">${S.dir ? "Reconnect" : "Connect"} folder</button></p>` : ""}
+  $("#view").innerHTML = `<div class="top"><h1>Files</h1><small>${pl(docs.length, "file")}${access === "granted" ? ", live from your folder" : fromPC() ? ", as your PC last saw them" : ""}</small></div>
+  ${access !== "granted" && canDir && !fromPC() ? `<p class="note">${S.dir ? "Your browser needs a tap to read the folder again." : "Connect your trimester folder to see which files you already have."}<br><button class="btn" data-do="${S.dir ? "reconnect" : "connect"}">${S.dir ? "Reconnect" : "Connect"} folder</button></p>` : ""}
   <div class="bar"><input type="search" id="fq" placeholder="File or course" aria-label="Find a file" value="${esc(ff.q)}"><select data-change="fc" aria-label="Course"><option value="">Every course</option>${B().courses.filter(c => docs.some(d => d.course === c.id)).map(c => `<option value="${esc(c.id)}" ${ff.c === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div><div id="flist"></div>`;
   fileRows(); $("#fq").oninput = e => { ff.q = e.target.value; fileRows(); };
 }
@@ -309,9 +336,10 @@ const sample = () => { const l = getPlan().list, x = l.find(y => !held(y)) || l[
 const loaded = () => { const b = B(), n = b?.people.filter(x => x.el).length; return [["Batch list", b?.people.length && pl(b.people.length, "person", "people")], ["Timetable", b && Object.keys(b.grids).length && pl(Object.keys(b.grids).length, "division")], ["Elective groups", n && pl(n, "person", "people") + " placed"], ["Course outlines", b?.courses.some(c => c.sessions.length) && pl(b.courses.filter(c => c.sessions.length).length, "course")], ["SAP attendance report", S.sap && `${S.sap.session}, ${S.sap.rows.length} classes`], ["Mail dashboard feed", S.feed && pl(S.feed.items.length, "item")]]; };
 const checks = (xs, hint = {}) => `<dl>${xs.map(([k, v]) => `<div><span class="${v ? "ok" : "no"}" aria-hidden="true">${v ? "✓" : "–"}</span><dt>${k}${!v && hint[k] ? `<br><small>${hint[k]}</small>` : ""}</dt><dd class="soft">${esc(v || "Not added")}</dd></div>`).join("")}</dl>`;
 const dropBox = '<div class="drop" id="drop"><h2>Drop college files here</h2><p>Batch list, Broad Timetable, elective list, SAP attendance report, or a pack from a batchmate.</p><button class="btn main" data-do="pick">Choose files</button></div>';
-const folderBox = () => `${"showDirectoryPicker" in window ? `<p class="soft">${S.dir ? access === "granted" ? `Connected to “${esc(S.dir.name)}”. New files and anything the Mail dashboard shares show up by themselves.` : `“${esc(S.dir.name)}” needs a tap to reconnect.` : "Connect your trimester folder to open files from here and pick up what the Mail dashboard shares."}</p><div class="row"><button class="btn" data-do="${S.dir && access !== "granted" ? "reconnect" : "connect"}">${S.dir ? access === "granted" ? "Choose another folder" : "Reconnect folder" : "Connect folder"}</button></div>` : '<p class="soft">This browser can\'t read folders. Files open from OneDrive instead.</p>'}
+const folderBox = () => `${canDir ? `<p class="soft">${S.dir ? access === "granted" ? `Connected to “${esc(S.dir.name)}”. New files and anything the Mail dashboard shares show up by themselves.` : `“${esc(S.dir.name)}” needs a tap to reconnect.` : "Connect your trimester folder to open files from here and pick up what the Mail dashboard shares."}</p><div class="row"><button class="btn" data-do="${S.dir && access !== "granted" ? "reconnect" : "connect"}">${S.dir ? access === "granted" ? "Choose another folder" : "Reconnect folder" : "Connect folder"}</button></div>${phone ? '<p class="soft">If the folder list on your phone doesn\'t show OneDrive, use “Phone and PC” below instead.</p>' : ""}` : '<p class="soft">Web pages can\'t read your OneDrive folder on this device. Files open from OneDrive instead.</p>'}
     <label class="field">OneDrive web address of the same folder<input data-change="odWeb" type="url" pattern="https://.+" title="An address that starts with https://" placeholder="https://…sharepoint.com/personal/…/Documents/Trimester 3" value="${esc(S.me.odWeb)}"></label>`;
 const mailBox = () => `<label class="field">Mail dashboard address<input data-change="mail" type="url" pattern="https://.+" title="An address that starts with https://" placeholder="https://" value="${esc(S.me.mail)}"></label>`;
+const syncBox = () => `<section class="set"><h2>Phone and PC</h2>${S.sync?.secret ? `<p class="soft">${syncErr ? `Not synced: ${esc(syncErr)}. It tries again every minute.` : synced() ? `In step at ${new Date(S.sync.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. Timetable, attendance, marks, tasks, mail items and the file list follow you.` : "Connecting…"}</p><div class="row"><button class="btn" data-do="syncNow">Sync now</button><button class="btn" data-do="syncStop">Stop on this device</button></div>` : `<p class="soft">Choose your “${SYNC_FILE}” file once on each device and they stay the same. It's in the College dashboard folder, inside your trimester folder.</p><div class="row"><button class="btn" data-do="pick">Choose sync file</button></div>`}</section>`;
 const lookBox = () => `<div id="sample" inert>${sample()}</div>
     ${seg("theme", "Theme", [["system", "Same as device"], ["light", "Light"], ["dark", "Dark"]])}${seg("font", "Font", [["manrope", "Manrope"], ["system", "Device font"], ["serif", "Serif"], ["wide", "Wide"]])}
     ${seg("text", "Text size", [["0.9", "Small"], ["1", "Regular"], ["1.15", "Large"], ["1.3", "Largest"]])}${seg("zoom", "Display size", [["0.9", "Compact"], ["1", "Regular"], ["1.1", "Big"], ["1.25", "Bigger"]])}`;
@@ -325,7 +353,8 @@ function setupView() {
     <label class="field">Attendance you need, in percent<input data-change="min" type="number" min="1" max="100" value="${S.me.min || b.term?.minAttendance || 80}"></label></section>
   <section class="set"><h2>College files</h2>${dropBox}${checks(loaded())}<div class="row"><button class="btn" data-do="claude">Set up with Claude</button><button class="btn" data-do="paste">Paste from Mail dashboard</button><button class="btn" data-do="step" data-a="1">Run setup again</button></div></section>
   <section class="set"><h2>College folder</h2>${folderBox()}${mailBox()}</section>
-  <section class="set"><h2>Your data</h2><p class="soft">It lives only in this browser. Save a copy now and then, and before switching phones.</p><div class="row"><button class="btn" data-do="backup">Save a full copy</button><button class="btn" data-do="tool" data-a="share">Share with a batchmate</button><button class="btn" data-do="wipe">Erase everything here</button></div></section></div>`;
+  ${syncBox()}
+  <section class="set"><h2>Your data</h2><p class="soft">${S.sync?.secret ? "It lives in this browser. Sync keeps a locked copy that only your devices can open." : "It lives only in this browser."} Save a copy now and then, and before switching phones.</p><div class="row"><button class="btn" data-do="backup">Save a full copy</button><button class="btn" data-do="tool" data-a="share">Share with a batchmate</button><button class="btn" data-do="wipe">Erase everything here</button></div></section></div>`;
 }
 
 /* ---------- first run: four steps, and each one punches a hole in your pass ---------- */
@@ -447,14 +476,15 @@ async function take(files) {
     }
     if (["courses", "people", "timetable", "electives"].includes(g.type)) {
       const r = addTo(S.batch ||= emptyBatch(), g, notes); r.bad ? bad.push(`${g.name}: ${r.bad}`) : said.push(r.said);
-      if (r.id) { const move = (o, f) => Object.fromEntries(Object.entries(o).map(([k, v]) => [f(k), v])); S.marks = move(S.marks, k => { const a = k.split("|"); a[2] = r.id(a[2]); return a.join("|"); }); S.got = move(S.got, r.id); for (const e of S.extras) e.course = r.id(e.course); }
+      if (r.id) { const { marks, got, extras } = renamed(S, r.id); Object.assign(S, { marks, got, extras }); }
     }
     if (g.type === "attendance") { const p = me(); if (d.missing) notes.push(`${pl(d.missing, "row")} of the SAP report couldn't be read.`); if (!p && byId(d.sap)) S.me.who = uid(byId(d.sap)); if (p?.sap && d.sap && p.sap !== d.sap && !confirm(`This attendance report is for SAP ID ${d.sap}, not you. Use it anyway?`)) continue; S.sap = d; said.push(`${d.rows.length} classes from SAP`); }
+    if (g.type === "sync") { if (S.sync?.secret !== d.secret) S.sync = d; if (phone) { S.dir = null; access = ""; put("dir"); } said.push("phone and PC sync"); }
     if (g.type === "mail") said.push(takeFeed(d) ? `${pl(d.items.length, "item")} from mail` : "mail items you already have");
   }
   if (!said.length && !bad.length && !notes.length) return toast("Nothing changed.");
   if (S.batch && !S.batch.term) S.batch.term = newTerm(today(), P.addDays(today(), 100));
-  await save("batch", "me", "marks", "extras", "tasks", "got", "sap", "feed", "hide", "step"); navigator.storage?.persist?.(); useDocs(S.me.docs); people();
+  await save("batch", "me", "marks", "extras", "tasks", "got", "sap", "feed", "hide", "step", "sync"); navigator.storage?.persist?.(); useDocs(S.me.docs); people();
   if (got.length) { const a = got.some(g => g.type === "attendance") && me(); go(setting() ? "start" : a ? "attendance" : view === "setup" && got.some(g => g.type === "pack") ? "today" : view); }
   if (bad.length || notes.length) toastEl.hidden = true, sheet(bad.length ? "Some files didn't go in" : "Worth checking", "", `${said.length ? `<p>Added ${esc(said.join(", "))}.</p>` : ""}<ul style="display:grid;gap:8px">${[...bad, ...notes].map(x => `<li>${esc(x)}</li>`).join("")}</ul>`); else toast(`Added ${said.join(", ")}.`);
 }
@@ -505,12 +535,14 @@ const DO = {
   pick: () => $("#pick").click(), paste: async () => { try { const t = await navigator.clipboard.readText(); await take([new File([t], "From the Mail dashboard.json")]); } catch { toast("Couldn't read the clipboard. In the Mail dashboard, press Copy for College first."); } },
   connect: async () => { try { S.dir = await showDirectoryPicker({ id: "college", mode: "read" }); await save("dir"); await scan(); render(); toast(`Connected. ${pl(docs.length, "file")} found.`); } catch (e) { if (e.name !== "AbortError") toast("Couldn't open that folder: " + e.message); } },
   reconnect: async () => { if (await S.dir.requestPermission({ mode: "read" }) === "granted") { await scan(); render(); } },
+  syncNow: async () => { await sync(); if (view === "setup") render(); toast(syncErr ? "Couldn't sync: " + syncErr + "." : "Your devices match."); },
+  syncStop: () => { if (!confirm("Stop syncing on this device? Nothing is deleted. Changes here stay here until you choose the sync file again.")) return; S.sync = { off: 1 }; put("sync"); render(); },
   allP: () => { for (const x of getPlan().list) if (held(x) && !x.status) S.marks[x.key] = "P"; save("marks"); render(); },
   clash: () => copy(`Dear Sir/Madam,\n\nMy attendance in the SAP report doesn't match the classes below. Could you please check them?\n\n${getPlan().list.filter(x => x.conflict).map(x => `- ${course(x.course).name}, ${short(x.date)}, ${t12(x.start)}: I was ${x.mark === "P" ? "present" : "absent"}; the report shows ${x.sap === "P" ? "present" : "absent"}`).join("\n")}\n\n${me().name}\n${me().roll}, SAP ID ${me().sap}`, "Message copied."),
   icsSave: () => download("classes.ics", P.ics(getPlan().list.filter(x => x.date >= today()), B().courses, me()), "text/calendar"),
   shareSave: () => download(`${B().term.name} batch pack.json`, JSON.stringify({ ...B(), v: 1, kind: "batch" })),
   backup: () => download(`College dashboard ${today()}.json`, JSON.stringify({ v: 1, kind: "pack", batch: S.batch, me: S.me, state: { marks: S.marks, extras: S.extras, tasks: S.tasks, got: S.got, sap: S.sap, feed: S.feed, hide: S.hide, look: look.v } })),
-  wipe: async () => { if (!confirm("Erase your timetable, attendance, marks and batch data from this browser? This can't be undone. Files in your folder aren't touched.")) return; await tx("readwrite", s => s.clear()); localStorage.removeItem("look"); location.hash = ""; location.reload(); },
+  wipe: async () => { if (!confirm("Erase your timetable, attendance, marks and batch data from this browser? This can't be undone. Files in your folder aren't touched.")) return; S.sync = null; await tx("readwrite", s => s.clear()); localStorage.removeItem("look"); location.hash = ""; location.reload(); },
   install: async () => { await installer.prompt(); installer = null; render(); }
 };
 document.addEventListener("click", e => { const b = e.target.closest("[data-do]"); if (b) DO[b.dataset.do]?.(b.dataset.a, b); else if (e.target === $("#sheet")) $("#sheet").close(); });
@@ -541,7 +573,7 @@ addEventListener("keydown", e => { if (setting()) return; if (e.key === "Escape"
 history.scrollRestoration = "manual";
 let lastDay = today();
 const found = () => JSON.stringify([access, S.feed?.at, S.me.docs]);
-async function refresh() { if (document.hidden || setting()) return; const was = found(); await scan(); if (today() !== lastDay) { lastDay = sel = today(); render(); } else if (found() !== was) render(); else if (view === "today" && sel === today()) $("#dayS").textContent = summary(sel); }
+async function refresh() { if (document.hidden) return void sync(); if (setting()) return; const was = found(); await scan(); await sync(); if (today() !== lastDay) { lastDay = sel = today(); render(); } else if (found() !== was) render(); else if (view === "today" && sel === today()) $("#dayS").textContent = summary(sel); }
 (async () => {
   for (const k of Object.keys(S)) { const v = await tx("readonly", s => s.get(k)).catch(() => undefined); if (v !== undefined) S[k] = v; }
   // On your own machine, a pack in private/ loads by itself the first time.
@@ -551,5 +583,5 @@ async function refresh() { if (document.hidden || setting()) return; const was =
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { });
   // Files shared to the installed app from the phone's share menu
   if (new URLSearchParams(location.search).has("shared")) { history.replaceState(null, "", location.pathname + location.hash); const c = await caches.open("inbox"), fs = []; for (const k of await c.keys()) { const r = await c.match(k); fs.push(new File([await r.blob()], decodeURIComponent(r.headers.get("x-name") || "shared"))); await c.delete(k); } if (fs.length) take(fs); }
-  document.addEventListener("visibilitychange", refresh); setInterval(refresh, 6e4); refresh();
+  document.addEventListener("visibilitychange", refresh); $("#sheet").addEventListener("close", syncSoon); setInterval(refresh, 6e4); refresh();
 })();

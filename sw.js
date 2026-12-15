@@ -1,6 +1,6 @@
 // Network first, so an update shows up on the next open. The saved copy is for when you're offline or the network is slow.
 // The PDF and Excel readers in vendor/ are 80% of the download, so they are saved the first time a file needs them.
-const V = "college-3", SHELL = ["./", "index.html", "style.css", "look.js", "app.js", "lib/parse.js", "lib/plan.js", "manifest.webmanifest", "fonts/anybody.woff2", "fonts/manrope.woff2", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
+const V = "college-3", SHELL = ["./", "index.html", "style.css", "look.js", "app.js", "lib/parse.js", "lib/plan.js", "lib/sync.js", "manifest.webmanifest", "fonts/anybody.woff2", "fonts/manrope.woff2", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
 const HOME = new URL("./", location).pathname; let slow = false;
 self.addEventListener("install", e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k.startsWith("college-")).map(k => caches.delete(k)))).then(() => self.clients.claim())));

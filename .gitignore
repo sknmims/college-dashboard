@@ -5,3 +5,4 @@ private/
 *.docx
 *.pack.json
 node_modules/
+College sync*.json
