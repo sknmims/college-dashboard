@@ -2,6 +2,7 @@
 import assert from "assert"; import fs from "fs";
 import { times, parseAttendance, parseTimetable, mergePeople, readFile, findCourse, cleanFeed } from "../lib/parse.js";
 import { term, attendance, freeSlots, target, fileSessions, week, ics, fromFeed } from "../lib/plan.js";
+import * as P from "../lib/plan.js";
 
 // Times as the college writes them
 assert.deepEqual(times("8.30am to 9.50am"), ["08:30", "09:50"]);
@@ -104,5 +105,17 @@ if (process.argv[2]) {
   assert(same({ a: 1, b: undefined }, { a: 1 }) && same({ a: 1, b: 2 }, { b: 2, a: 1 }) && same(null, undefined));
   const s = "s".repeat(43), t = await lock(s, "Ünï ✓"); assert.equal(await unlock(s, t), "Ünï ✓"); await assert.rejects(unlock("t".repeat(43), t)); assert.match(await nameOf(s), /^[0-9a-f]{64}$/);
   const ok = { url: "https://abc.supabase.co", key: "sb_publishable_abcdefgh", secret: s }; assert.deepEqual(cleanSync({ kind: "sync", ...ok }), ok); for (const bad of [{ url: "https://evil.example" }, { secret: "short" }, { key: "" }]) assert.throws(() => cleanSync({ ...ok, ...bad }));
+}
+// Files matched to the outline's readings
+{
+  const c = { id: "x", name: "Strategy Basics", book: "Hill, Strategy, 13th ed.", sessions: [[1, "Intro", "Case 1: Roku 2021. Textbook pp. 10-17"], [2, "Maps", "Strategy Maps. Case: Acme Inc. in Pune"], [3, "More", "Case 1: Roku 2021"]], evaluation: [] };
+  assert.deepEqual(P.readings(c).map(r => [r.n, r.t, r.book]), [[1, "Case 1: Roku 2021", false], [1, "Textbook pp. 10-17", true], [2, "Strategy Maps", false], [2, "Case: Acme Inc. in Pune", false], [3, "Case 1: Roku 2021", false]]);
+  const f = (p, pins) => { const r = P.fileReads(c, p, pins); return [r.book ? "book" : r.sessions.join(), r.reads[0]?.t || ""]; };
+  assert.deepEqual([f("S/Roku-2021.pdf"), f("S/Session 2 slides.ppt"), f("S/Hill Strategy 13e.pdf"), f("S/Course outline.pdf"), f("S/PPTs/Session 2 Strategy maps.pptx")], [["1,3", "Case 1: Roku 2021"], ["2", ""], ["book", ""], ["", ""], ["2", "Strategy Maps"]]);
+  const p = "S/PPTs/Session 2 Strategy maps.pptx", pin = v => ({ [P.pinKey(p)]: { c: "x", ...v } });
+  assert.deepEqual([f(p, pin({ n: "", t: "" })), f(p, pin({ n: 1, t: "Case 1: Roku 2021" })), f(p, pin({ n: "book" }))], [["2", ""], ["1,3", "Case 1: Roku 2021"], ["book", ""]]);
+  assert.notEqual(P.pinKey("A/Session 1.ppt"), P.pinKey("B/Session 1.ppt")); assert.equal(P.pinKey("A/x.ppt"), P.pinKey("A/PPTs/x.ppt")); // one subject's file never moves another's
+  assert.equal(P.fileCourse([c], "General/Strategy Basics.pdf"), null); assert.equal(P.fileCourse([c], "Strategy Basics/PPTs/a.ppt"), c);
+  const { mergeAll } = await import("../lib/sync.js"), old = mergeAll({ bin: [{ id: "1" }], pins: { k: { c: "x" } } }, { bin: [{ id: "1" }], pins: { k: { c: "x" } } }, { tasks: [] }); assert.deepEqual([old.bin, old.pins], [[{ id: "1" }], { k: { c: "x" } }]); // an older copy of the app doesn't empty the bin
 }
 console.log("All checks passed");

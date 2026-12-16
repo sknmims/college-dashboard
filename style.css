@@ -268,3 +268,15 @@ dialog #toast{position:fixed}
 .calm *,.calm *::before,.calm *::after{animation:none!important;transition:none!important}
 ::view-transition-group(*){animation-duration:.28s}
 @media print{.rail,.side,.top,.tape{display:none}}
+
+/* subject sheet: readings, textbook, project */
+.rds{grid-column:2;display:grid;gap:8px;margin-top:6px}.rd{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}.rd>small{flex:1 1 180px}.rds .reads,.rd .reads{margin:0}
+.add{border:1.5px dashed var(--soft);background:none;color:var(--ink);border-radius:6px;min-height:34px;padding:4px 10px;font-size:.8125rem;font-weight:700}
+#cBook,#cProj{display:grid;gap:10px;justify-items:start;margin-top:24px;scroll-margin-top:80px}.pages{width:100%}.pages li{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}.pages b{font:800 1.375rem/1 var(--big);font-stretch:56%}.pages small{display:block}
+.proj{display:grid;gap:8px}.proj+.proj{margin-top:14px}.proj h4,#cProj>h4{font-weight:800;font-size:1.0625rem}.proj ul{list-style:disc;padding-left:20px;display:grid;gap:4px}
+.upf{display:grid;gap:14px}.upf select{width:100%}#upl{display:grid;gap:4px;overflow-wrap:anywhere}.fromMail .x svg{width:20px;height:20px}
+.binned{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:8px 6px 8px 16px}.binned b,.binned small{display:block;overflow-wrap:anywhere}.binned .x{width:44px;height:44px}
+#toast button{border:0;background:none;color:inherit;font-weight:800;text-decoration:underline;min-height:32px;padding:0 6px;pointer-events:auto}
+.doc small+small{display:block}.upf input[type=file]{padding-block:10px}
+.top .btn{white-space:nowrap;flex:none}.doc span .btn{margin-top:8px}#upl:empty{display:none}
+:is(#cBook,#cProj){scroll-margin-top:100px}:is(#cBook,#cProj)>h3{font:800 1.5rem/1.1 var(--big);font-stretch:80%;margin:0}:is(#cBook,#cProj) h4{margin:0}

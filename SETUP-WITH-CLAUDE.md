@@ -35,7 +35,9 @@ If the student already has a batch pack from a classmate, they need none of this
 - `kind` is `core`, `elective` or `workshop`. `type` is `break`, `exam` or `event`. `noClass` is true when no classes run that day.
 - `aliases` matter: list every spelling used in the timetable, the elective list, SAP and mail subjects, or the app can't match them.
 - Dates are `YYYY-MM-DD`. Evaluation weights are marks and should add up to the course total.
-- `sessions` rows are `[number, topic, reading]`. Keep readings short: book, chapter, pages.
+- `sessions` rows are `[number, topic, reading]`. Keep readings short: book, chapter, pages. If a class has several, end each with a full stop: `Case: Amkit. Textbook pp. 10-17`.
+- `book` is the main textbook, starting with the first author's surname. Start its readings with that surname or with `Textbook`.
+- `project` lists the projects and assignments: `[{ "name": "Group project", "group": true, "marks": 20, "what": "One or two sentences", "steps": ["What to hand in"], "due": "Session 18" }]`. Use your own words, and `[]` if the outline has none.
 - `due` is for work tied to a session rather than a date. `offset` is days from that session.
 
 ## Rules

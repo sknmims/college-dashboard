@@ -1,0 +1,9 @@
+-- Files on their way to OneDrive, for the same Supabase project as tools/sync.sql. Run after it, then deploy tools/uploads.ts as a function called "up" with JWT checking off.
+-- A file waits in the "inbox" bucket until the Power Automate flow has saved it, and is then deleted.
+alter table private.sync add column flow text unique check (flow ~ '^[0-9a-f]{64}$'); -- what the flow uses to read the list, set from nameOf(secret, "flow")
+create table public.uploads (id uuid primary key default gen_random_uuid(), owner text not null references private.sync(id) on delete cascade, path text not null, size bigint not null, st text not null default 'new' check (st in ('new', 'sent', 'done', 'failed')), tries int not null default 0, why text, at timestamptz not null default now());
+alter table public.uploads enable row level security; revoke all on public.uploads from anon, authenticated; -- no policies: only the function gets in
+create function public.up_owner(i text, f text) returns text language sql stable security definer set search_path = ''
+  as $$ select s.id from private.sync s where s.id = i or s.flow = f limit 1 $$;
+revoke execute on function public.up_owner(text, text) from public, anon, authenticated; grant execute on function public.up_owner(text, text) to service_role;
+insert into storage.buckets (id, name, public, file_size_limit) values ('inbox', 'inbox', false, 52428800);

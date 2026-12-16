@@ -6,3 +6,4 @@ private/
 *.pack.json
 node_modules/
 College sync*.json
+College courses*.json
