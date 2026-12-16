@@ -14,7 +14,7 @@ const PAPERS = ["#ffd65c", "#8fe0a8", "#8ccbff", "#ffa95c", "#ffa3c4", "#c3b1ff"
 /* ---------- storage: one key-value store on this device ---------- */
 const idb = new Promise((ok, no) => { const r = indexedDB.open("college", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const tx = async (mode, f) => { const s = (await idb).transaction("kv", mode).objectStore("kv"), r = f(s); return new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); };
-const S = { batch: null, me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], bin: [], pins: {}, ups: [], co: "", dir: null, step: 0, sync: null };
+const S = { batch: null, me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], bin: [], pins: {}, ups: [], od: [], co: "", dir: null, step: 0, sync: null };
 const put = (...ks) => { plan = null; return Promise.all(ks.map(k => tx("readwrite", s => s.put(S[k], k)))).catch(e => toast("Couldn't save on this device: " + e.message)); };
 const save = (...ks) => { if (ks.some(k => k === "batch" || SHARED.includes(k))) syncSoon(); return put(...ks); };
 
@@ -67,9 +67,9 @@ const download = (name, text, type = "application/json") => { const a = Object.a
 const docName = p => p.split("/").at(-1).replace(/\.\w+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim(), ext = p => /\.(\w+)$/.exec(p)?.[1].toLowerCase() || "";
 const docsFor = (cid, n) => docs.filter(d => d.course === cid && d.sessions.includes(n));
 function useDocs(list) {
-  const all = [...(list || [])], cs = B()?.courses || [], there = new Set(all.map(d => d.p.toLowerCase()));
-  // Saved to OneDrive, but the PC hasn't listed it yet. With the folder open here, a day is enough for it to show up by itself.
-  for (const u of S.ups) if (u.st === "done" && !there.has(u.path.toLowerCase()) && (access !== "granted" || Date.now() - Date.parse(u.at) < 864e5)) all.push({ p: u.path, s: +u.size, t: Date.parse(u.at) });
+  const all = access !== "granted" && S.od.length ? [] : [...(list || [])], cs = B()?.courses || [], there = new Set(all.map(d => d.p.toLowerCase()));
+  // Without the folder open here, OneDrive's own list is used in place of the PC's last one. With it, this adds what the PC hasn't listed yet: seen there by the flow (od), or sent from here (ups). A day is enough for an upload to show up by itself.
+  for (const u of [...S.od, ...S.ups.filter(u => u.st === "done" && (access !== "granted" && !S.od.length || Date.now() - Date.parse(u.at) < 864e5))]) { const k = u.path.toLowerCase(); if (!there.has(k)) { there.add(k); all.push({ p: u.path, s: +u.size, t: Date.parse(u.at) }); } }
   docs = all.map(d => { const pin = S.pins[P.pinKey(d.p)]?.c, c = pin === "-" ? null : cs.find(x => x.id === pin) || P.fileCourse(cs, d.p); return { ...d, course: c?.id || "", ...(c && !/^Course Outlines\//i.test(d.p) ? P.fileReads(c, d.p, S.pins) : { sessions: [], reads: [] }) }; });
 }
 const FEED_DIR = "College dashboard", FEED_FILE = "mail-feed.json", SYNC_FILE = "College sync.json", COURSES_FILE = "College courses.json";
@@ -120,7 +120,7 @@ async function openDoc(p) {
   if (S.dir && await S.dir.requestPermission({ mode: "read" }) === "granted") {
     const w = office ? null : open("", "_blank");
     try { access = "granted"; let h = S.dir; const seg = p.split("/"); for (const s of seg.slice(0, -1)) h = await h.getDirectoryHandle(s); const f = await (await h.getFileHandle(seg.at(-1))).getFile(); if (w) w.location = URL.createObjectURL(f); else download(f.name, f, f.type); }
-    catch { w?.close(); toast("That file has moved or been renamed."); }
+    catch { if (w && web) return void (w.location = web); w?.close(); toast("That file has moved or been renamed."); } // it may be in OneDrive and not on this PC yet
     return;
   }
   toast("Connect your college folder in Settings to open files.");
@@ -312,13 +312,13 @@ const ff = { q: "", c: "" };
 function fileRows() {
   const q = norm(ff.q), hit = s => !q || q.split(" ").every(w => norm(s).includes(w)), have = new Set(docs.map(d => norm(docName(d.p))));
   const mail = (S.feed?.files || []).filter(f => !have.has(norm(docName(f.name))) && !S.hide.includes("file " + f.link + f.name) && hit(f.name + f.course) && (!ff.c || findCourse(B().courses, f.course)?.id === ff.c));
-  const way = S.ups.filter(u => u.st !== "done" || !docs.some(d => d.p === u.path)).concat(sending.filter(s => !S.ups.some(u => u.id === s.id)));
+  const way = S.ups.filter(u => u.st !== "done").concat(sending.filter(s => !S.ups.some(u => u.id === s.id)));
   const groups = [...mine(), ...B().courses.filter(c => !mine().includes(c)), { id: "", name: "Everything else" }].map(c => [c, docs.filter(d => d.course === c.id && (!ff.c || ff.c === c.id) && hit(d.p + " " + c.name)).sort((a, b) => (a.sessions[0] || 0) - (b.sessions[0] || 0) || a.p.localeCompare(b.p))]).filter(([, d]) => d.length);
   $("#flist").innerHTML = (way.length ? `<section class="group"><h2>On the way to OneDrive</h2><ul class="list">${way.map(upRow).join("")}</ul></section>` : "") + (mail.length ? `<section class="group"><h2>${access === "granted" || fromPC() ? "In your mail, not in your folder yet" : "Files in your mail"}</h2>${access === "granted" || fromPC() ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 40).map(f => `<li class="fromMail"><a class="doc" ${f.link ? `href="${esc(f.link)}" target="_blank" rel="noopener"` : ""}><span class="r">${esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([findCourse(B().courses, f.course)?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small></span></a><button class="x" data-do="drop" data-a="${esc("file:file " + f.link + f.name)}" aria-label="Remove ${esc(f.name)} from this list" title="Remove from this list">×</button></li>`).join("")}</ul></section>` : "")
     + groups.map(([c, ds]) => `<section class="group"><h2>${c.id ? `<span class="paper" style="--p:${paper(c.id)}"></span>` : ""}${esc(c.name)}</h2><ul class="list">${ds.map(d => `<li class="fromMail"><button class="doc" data-do="doc" data-a="${esc(d.p)}"><span class="r">${d.sessions.length ? d.sessions[0] + (d.sessions.length > 1 ? "-" + d.sessions.at(-1) : "") : ""}</span><span><b>${esc(docName(d.p))}</b><small>${esc([d.book ? "Textbook" : d.sessions.length ? "Session " + d.sessions.join(", ") : "", ext(d.p), d.p.split("/").slice(0, -1).join(", ")].filter(Boolean).join(", "))}</small>${d.reads[0] ? `<small>For: ${esc(d.reads[0].t)}</small>` : ""}</span></button><button class="x" data-do="setRead" data-a="${esc(d.p)}" aria-label="Choose the reading for ${esc(docName(d.p))}" title="Choose its reading">${ICON.links}</button></li>`).join("")}</ul></section>`).join("") || `<p class="soft" style="margin-top:20px">${docs.length ? "No file matches that." : "Connect your college folder in Settings and its files show up here, sorted by course and session."}</p>`;
 }
 function filesView() {
-  $("#view").innerHTML = `<div class="top"><h1>Files</h1><small>${pl(docs.length, "file")}${access === "granted" ? ", live from your folder" : fromPC() ? ", as your PC last saw them" : ""}</small><button class="btn main" data-do="addFiles">Add files</button></div>
+  $("#view").innerHTML = `<div class="top"><h1>Files</h1><small>${pl(docs.length, "file")}${access === "granted" ? ", live from your folder" : S.od.length ? ", from OneDrive" : fromPC() ? ", as your PC last saw them" : ""}</small><button class="btn main" data-do="addFiles">Add files</button></div>
   ${access !== "granted" && canDir && !fromPC() ? `<p class="note">${S.dir ? "Your browser needs a tap to read the folder again." : "Connect your trimester folder to see which files you already have."}<br><button class="btn" data-do="${S.dir ? "reconnect" : "connect"}">${S.dir ? "Reconnect" : "Connect"} folder</button></p>` : ""}
   <div class="bar"><input type="search" id="fq" placeholder="File or course" aria-label="Find a file" value="${esc(ff.q)}"><select data-change="fc" aria-label="Course"><option value="">Every course</option>${B().courses.filter(c => docs.some(d => d.course === c.id)).map(c => `<option value="${esc(c.id)}" ${ff.c === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div><div id="flist"></div>`;
   fileRows(); $("#fq").oninput = e => { ff.q = e.target.value; fileRows(); };
@@ -474,10 +474,10 @@ async function store(body) {
 }
 async function loadUps(force) {
   if (!S.sync?.secret || document.hidden || !force && loadUps.at > Date.now() - (S.ups.some(u => u.st === "sent") ? 5e4 : 6e5)) return; loadUps.at = Date.now();
-  try { const ups = await store({ do: "list" }); if (same(ups, S.ups)) return; S.ups = ups; await put("ups"); useDocs(S.me.docs); if (view === "files") fileRows(); } catch { /* the next round tries again */ }
+  try { const [ups, od] = await Promise.all([store({ do: "list" }), store({ do: "files" }).catch(() => S.od)]); if (same([ups, od], [S.ups, S.od])) return; Object.assign(S, { ups, od }); await put("ups", "od"); useDocs(S.me.docs); if (view === "files") fileRows(); } catch { /* the next round tries again */ }
 }
 function upRow(u) {
-  const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `Uploading, ${s.pct}%. Keep this page open.` : u.st === "sent" ? `Uploaded. OneDrive gets it within about 5 minutes.${u.why ? " Trying again: " + u.why : ""}` : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : u.st === "done" ? "Saved to OneDrive." : "The upload didn't finish. Remove it and add the file again.";
+  const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `Uploading, ${s.pct}%. Keep this page open.` : u.st === "sent" ? `Uploaded. OneDrive gets it within about 5 minutes.${u.why ? " Trying again: " + u.why : ""}` : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : "The upload didn't finish. Remove it and add the file again.";
   return `<li class="fromMail"><div class="doc"><span class="r">${esc(ext(n))}</span><span><b>${esc(n)}</b><small>${esc(c)}</small><small>${esc(say)}</small>${u.st === "failed" && !/^A different file/.test(u.why || "") ? `<button class="btn" data-do="upAgain" data-a="${esc(u.id)}">Try again</button>` : ""}</span></div>${s && !s.err ? "" : `<button class="x" data-do="upDrop" data-a="${esc(u.id)}" aria-label="Remove ${esc(n)}">×</button>`}</li>`;
 }
 let adding = null;
@@ -692,7 +692,7 @@ addEventListener("keydown", e => { if (setting()) return; if (e.key === "Escape"
 /* ---------- start ---------- */
 history.scrollRestoration = "manual";
 let lastDay = today();
-const found = () => JSON.stringify([access, S.feed?.at, S.me.docs]);
+const found = () => JSON.stringify([access, S.feed?.at, S.me.docs, S.od]);
 async function refresh() { if (document.hidden) return void sync(); if (setting()) return; const was = found(); await scan(); await sync(); await loadUps(); if (today() !== lastDay) { lastDay = sel = today(); render(); } else if (found() !== was) render(); else if (view === "today" && sel === today()) $("#dayS").textContent = summary(sel); }
 (async () => {
   for (const k of Object.keys(S)) { const v = await tx("readonly", s => s.get(k)).catch(() => undefined); if (v !== undefined) S[k] = v; }

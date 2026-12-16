@@ -7,3 +7,6 @@ create function public.up_owner(i text, f text) returns text language sql stable
   as $$ select s.id from private.sync s where s.id = i or s.flow = f limit 1 $$;
 revoke execute on function public.up_owner(text, text) from public, anon, authenticated; grant execute on function public.up_owner(text, text) to service_role;
 insert into storage.buckets (id, name, public, file_size_limit) values ('inbox', 'inbox', false, 52428800);
+-- The names of the files in the OneDrive folder, kept up to date by the flow, so College can list them with the PC off. Names and sizes only.
+create table public.files (owner text not null references private.sync(id) on delete cascade, path text not null, key text not null, size bigint not null, at timestamptz not null default now(), primary key (owner, path));
+alter table public.files enable row level security; revoke all on public.files from anon, authenticated; -- no policies: only the function gets in

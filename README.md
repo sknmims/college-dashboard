@@ -25,6 +25,7 @@ Adds files from any device to a subject's folder in OneDrive. It needs the sync 
 1. Run `tools/uploads.sql` in the SQL editor, and deploy `tools/uploads.ts` as a function named `up` with JWT checking off.
 2. Set your row's `flow` to a second long name made from the same secret: `nameOf(secret, "flow")` in `lib/sync.js`.
 3. Make a flow that runs every 5 minutes. It reads `/functions/v1/up?f=<that name>` with the RSS connector, saves each item's link to the path in its title with OneDrive's "Upload file from URL", then reads the same address with `&ok=<id>&size=<bytes>`, or `&no=<id>` if it failed.
+4. To list what's in OneDrive on every device, even with the PC off, make a second flow. It reads `&have=1` for the keys sent so far, then sends only what changed, as `&gone=<key>` or `&add=<key>`. A key is `path|size` in URL-safe base64. Names and sizes are stored, not locked; the files stay in OneDrive.
 
 To run it on your own computer: `python -m http.server 8123`, then open http://localhost:8123. Tests: `node tools/check.mjs`.
 
