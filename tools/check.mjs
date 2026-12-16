@@ -23,6 +23,7 @@ assert.equal(attendance(R("P P P P A"), {}).need, 0);
 assert.deepEqual(fileSessions("11-12  Phuket Beach Hotel.pdf"), [11, 12]);
 assert.deepEqual(fileSessions("9-1 CAPITAL BUDGETING.pdf"), [9]);
 assert.deepEqual(fileSessions("Session 1- Preread- Cotton.pdf"), [1]);
+assert.deepEqual(fileSessions("Session_7 Made-up Case 7-12-26.pdf"), [7]);
 assert.deepEqual(fileSessions("HRs new role.pdf"), []);
 assert.deepEqual(fileSessions("2026 report.pdf"), []);
 
