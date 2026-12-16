@@ -119,4 +119,18 @@ if (process.argv[2]) {
   assert.equal(P.fileCourse([c], "General/Strategy Basics.pdf"), null); assert.equal(P.fileCourse([c], "Strategy Basics/PPTs/a.ppt"), c);
   const { mergeAll } = await import("../lib/sync.js"), old = mergeAll({ bin: [{ id: "1" }], pins: { k: { c: "x" } } }, { bin: [{ id: "1" }], pins: { k: { c: "x" } } }, { tasks: [] }); assert.deepEqual([old.bin, old.pins], [[{ id: "1" }], { k: { c: "x" } }]); // an older copy of the app doesn't empty the bin
 }
+// The bell: what shows, what expires, and that clearing one thing clears only that
+{
+  const T = "2026-12-16", at = "2026-12-16T05:00:00.000Z", base = { today: T, now: 600, since: "2026-12-15T00:00:00Z" }, kinds = (x, o) => { const u = P.updates({ ...base, ...o }); return u[x].map(y => y.kind); };
+  const docs = [{ p: "A/new.pdf", course: "a", t: 1 }, { p: "A/old.pdf", course: "a", t: 1 }], seen = { "A/new.pdf": Date.parse(at), "A/old.pdf": Date.parse("2026-12-14T00:00:00Z") };
+  const u = P.updates({ ...base, docs, seen }); assert.deepEqual(u.news.map(x => x.p), ["A/new.pdf"]);
+  assert.deepEqual(kinds("news", { docs, seen, cleared: [u.news[0].key] }), []); assert.deepEqual(kinds("news", { docs, seen: { ...seen, "A/new.pdf": Date.parse(at) + 1 }, cleared: [u.news[0].key] }), ["file"]); // a newer copy shows again
+  assert.deepEqual(kinds("news", { docs, seen, since: "" }), []); // the first visit doesn't list everything you already have
+  const d = (date, start = "", kind = "deadline") => ({ title: "x", date, start, kind });
+  assert.equal(kinds("todo", { dated: [d("2026-12-16", "09:00"), d("2026-12-16", "11:00"), d("2026-12-15"), d("2026-12-23"), d("2026-12-24"), d("", "", "event"), d("2026-12-17", "", "event")] }).length, 3);
+  const L = "https://outlook.office365.com/owa/?ItemID=1", i = n => ({ key: n, type: "deadline", date: "2026-12-20", start: "", link: L, at }), m = { id: "1", title: "Schedule", due: "2026-12-20", act: true, loose: 0, link: L + "&exvsurl=1", at };
+  assert.deepEqual([kinds("news", { items: [i("a"), i("b")], mails: [m] }), kinds("todo", { items: [i("a")], mails: [m] })], [["items"], []]); // one line a mail, and no repeat of it
+  assert.deepEqual([kinds("todo", { mails: [m] }), kinds("todo", { mails: [{ ...m, due: "2026-12-15" }] }), kinds("todo", { mails: [{ ...m, act: false, loose: 2 }] }), kinds("news", { mails: [{ ...m, act: false }] })], [["mail"], [], ["sort"], ["mail"]]);
+  assert.deepEqual(cleanFeed({ mails: [{ id: "1", title: "<b>", due: "soon", act: "yes", loose: -2, link: "javascript:1" }, {}, null] }).mails, [{ id: "1", title: "<b>", why: "", course: "", due: "", time: "", act: false, loose: 0, from: "", link: "", at: "" }]);
+}
 console.log("All checks passed");

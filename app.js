@@ -56,7 +56,7 @@ const ICON = {
   attendance: I('<circle cx="12" cy="12" r="9"/><path d="M8 12.500l3 3 5-6"/>'), setup: I('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'), find: I('<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/>'),
   mail: I('<path d="M4 4h16v16H4z" stroke-dasharray="2.500 2.500"/><path d="M9.500 10v4M14.500 10v4"/>'), free: I('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'), rooms: I('<path d="M5 21V4h10v17M15 8h4v13M3 21h18"/><path d="M11.500 12v1"/>'), marks: I('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
   group: I('<circle cx="12" cy="12" r="4"/><path d="M16 8v5.500a2.500 2.500 0 0 0 5 0V12a9 9 0 1 0-3.500 7"/>'), ics: I('<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M8 3v4M16 3v4M12 11v6M9 14h6"/>'), share: I('<path d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>'), links: I('<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>'), add: I('<path d="M12 5v14M5 12h14"/>'),
-  bin: I('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>')
+  bell: I('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.500 2h-15zM10 21h4"/>'), bin: I('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>')
 };
 // Held here because an open sheet can contain it, and the next sheet wipes its contents.
 const toastEl = $("#toast"); let toastT; function toast(m, undo) { const t = toastEl, d = $("#sheet"); (d.open ? d : document.body).append(t); t.textContent = m; if (undo) t.insertAdjacentHTML("beforeend", ` <button data-do="back" data-a="${esc(undo)}">Undo</button>`); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, undo ? 8000 : 4200); }
@@ -179,11 +179,53 @@ function tools() {
 }
 function todayView() {
   const t = B().term, wk = Math.floor((P.day(tapeDay(today())) - P.day(t.start)) / 6048e5) + 1;
-  $("#view").innerHTML = `<div class="top"><small>${esc(t.name)}, week ${wk}</small><button class="find" data-do="find">${ICON.find.replace("<svg", '<svg width="18" height="18"')}Search everything<kbd>Ctrl K</kbd></button><button class="btn gear" data-do="go" data-a="setup" aria-label="Settings">${ICON.setup}</button></div>
+  $("#view").innerHTML = `<div class="top"><small>${esc(t.name)}, week ${wk}</small><button class="find" data-do="find">${ICON.find.replace("<svg", '<svg width="18" height="18"')}Search everything<kbd>Ctrl K</kbd></button><button class="btn gear" data-do="go" data-a="setup" aria-label="Settings">${ICON.setup}</button><button class="btn bell" id="bell" data-do="ups"></button></div>
   <div class="tape" id="tape" tabindex="0" role="group" aria-label="Days of the trimester. Use the left and right arrow keys."><ol>${days().map(d => { const xs = (getPlan().on[d] || []).filter(x => x.status !== "X"), ev = P.eventsOn(B(), d); return `<li class="${d < today() ? "past " : ""}${d === today() ? "now " : ""}${ev.some(e => e.type === "exam") ? "exam" : xs.length ? "" : "off"}"><button tabindex="-1" data-do="day" data-a="${d}" aria-label="${long(d)}">${+d.slice(8)}<span class="dots">${xs.map(x => `<i style="--p:${paper(x.course)}"></i>`).join("")}</span></button></li>`; }).join("")}</ol></div>
   <div class="daybar"><div><h1 id="dayT" aria-live="polite"></h1><p id="dayS"></p></div><button class="btn" id="toToday" data-do="today">Back to today</button></div>
   <div class="cols"><div class="tickets" id="day"></div><div class="side"><section class="sheetlet" aria-label="Tools">${tools()}</section><section class="next" id="next"></section></div></div>`;
-  sel = tapeDay(sel); drawDay(); drawNext(); wireTape();
+  sel = tapeDay(sel); drawDay(); drawNext(); drawBell(); wireTape();
+}
+
+/* ---------- updates and to-dos ---------- */
+function updates() {
+  const seen = Object.fromEntries(S.od.map(u => [u.path, Date.parse(u.at)]));
+  return P.updates({
+    today: today(), now: nowMin(), since: S.me.since, cleared: S.me.cleared, docs, seen, items: feedItems(), mails: S.feed?.mails, dated: dated(), list: getPlan().list, ups: S.ups, feedAt: S.feed?.at, mail: S.me.mail, locked: !!S.dir && access !== "granted",
+    low: mine().map(c => ({ id: c.id, ...statsOf(c) })).filter(s => s.pct != null && s.canMiss <= 0).map(s => ({ id: s.id, canMiss: s.canMiss, pct: Math.round(s.pct) }))
+  });
+}
+function drawBell() {
+  const b = $("#bell"); if (!b) return; const u = updates(), n = u.todo.length + u.news.length;
+  b.innerHTML = ICON.bell + (n ? `<span class="new" aria-hidden="true">${n > 99 ? "99+" : n}</span>` : ""); b.setAttribute("aria-label", n ? `Updates: ${pl(u.todo.length, "to-do", "to-dos")}, ${u.news.length} new` : "Updates: nothing new");
+}
+const WHAT = { quiz: "Quiz", exam: "Exam", deadline: "Deadline", class: "Class", cancelled: "Class called off", marks: "Marks", event: "Event" };
+// What one line says: [left, title, details, red note, what a tap does]
+function upText(x) {
+  const c = x.id ? course(x.id).name : x.course, days = x.date ? Math.round((P.day(x.date) - P.day(today())) / 864e5) : 0, when = x.date && `${days < 1 ? "Today" : days === 1 ? "Tomorrow" : short(x.date)}${x.start ? ", " + t12(x.start) : ""}`, go = a => `data-do="go" data-a="${a}"`, date = x.date ? `${+x.date.slice(8)}<small>${fmt(x.date, { month: "short" })}</small>` : "?";
+  const link = x.link ? `href="${esc(x.link)}" target="_blank" rel="noopener"` : "", came = x.at && short(P.ymd(new Date(x.at)));
+  return {
+    due: () => [date, x.title, [when, x.seat && "Room " + x.seat, x.sub], x.note, link], mail: () => [x.date ? date : ICON.mail, x.title, [when, c, x.from, !x.date && came], x.note, link],
+    sort: () => [ICON.files, x.title, [`${pl(x.n, "file")} without a course`, x.from, came], "Open the mail to see which course they belong to.", link],
+    unmarked: () => [ICON.today, `Mark attendance for ${pl(x.n, "class", "classes")}`, ["Last one on " + short(x.day)], "", go("attendance")], clash: () => [ICON.attendance, `SAP disagrees with you on ${pl(x.n, "class", "classes")}`, ["Open Attendance to see which"], "", go("attendance")],
+    upload: () => [ICON.files, x.title, ["OneDrive didn't take this upload"], x.note, go("files")], locked: () => [ICON.files, "Let College read your folder again", ["Your browser asks for this now and then"], "", 'data-do="reconnect"'],
+    stale: () => [ICON.mail, "Open the Mail dashboard", [`Nothing new from it since ${came}`], "", link], file: () => [esc(ext(x.p)), docName(x.p), [c || "Not matched to a course", came], "", `data-do="doc" data-a="${esc(x.p)}"`],
+    items: () => { const [i] = x.items, n = x.items.length, cs = new Set(x.items.map(y => findCourse(B().courses, y.course)?.name || y.course)), who = cs.size === 1 ? [...cs][0] : ""; return n > 1 ? [ICON.mail, `${who ? who + ": " : ""}${n} dates added`, [[...new Set(x.items.map(y => WHAT[y.type]))].join(", "), i.from, came], "", link] : [ICON.mail, i.title, [WHAT[i.type], who, i.date && short(i.date) + (i.start ? ", " + t12(i.start) : ""), i.room && "Room " + i.room, i.from], i.check, link]; },
+    low: () => [ICON.attendance, x.canMiss < 0 ? `${c} is below your attendance limit` : `You can't miss another ${c} class`, [x.pct + "% now"], "", go("attendance")]
+  }[x.kind]();
+}
+function upLine(x, done) {
+  const [r, title, sub, note, act] = upText(x), tag = act.startsWith("href") ? "a" : act ? "button" : "div";
+  return `<li class="fromMail"><${tag} class="doc" ${act}><span class="r">${r}</span><span><b>${esc(title)}</b><small>${esc(sub.filter(Boolean).join(", "))}</small>${note ? `<small class="check">${esc(note)}</small>` : ""}</span></${tag}><button class="x" data-do="upClear" data-a="${esc(x.key)}" aria-label="${done ? "Done" : "Clear"}: ${esc(title)}" title="${done ? "Done" : "Clear"}">${done ? ICON.attendance : "×"}</button></li>`;
+}
+function drawUps() {
+  const u = updates(), part = (h, a, done, none, btn = "") => `<section><div class="row"><h3>${h}${a.length ? ` (${a.length})` : ""}</h3>${btn}</div>${a.length ? `<ul class="list">${a.map(x => upLine(x, done)).join("")}</ul>` : `<p class="soft">${none}</p>`}</section>`;
+  $("#ups").innerHTML = part("To do", u.todo, true, "Nothing needs you right now.") + part("New", u.news, false, "Nothing new. New files, dates and important mail show up here.", u.news.length ? '<button class="btn" data-do="upClear" data-a="">Clear all</button>' : ""); drawBell();
+}
+let unclear = [];
+function upClear(key, b) {
+  const ks = key ? [key] : updates().news.map(x => x.key), i = $$("#ups .x").indexOf(b); unclear = ks;
+  S.me.cleared = [...S.me.cleared || [], ...ks].slice(-600); save("me"); drawUps(); ($$("#ups .x")[Math.max(0, i)] || $$("#ups .x").at(-1) || $("#sheet .x")).focus(); // ponytail: past 600 the oldest can come back, but by then nearly all have expired
+  toast(key ? "Cleared." : `Cleared ${pl(ks.length, "update")}.`, "ups");
 }
 // The tape: numerals widen from condensed to ultra-wide as they reach the middle.
 let spun = false, tape = null;
@@ -643,7 +685,8 @@ const DO = {
   step: a => step(+a), finish, next: () => { if ($$("#view input[type=url]").some(i => !i.reportValidity())) return; S.step < 4 ? step(S.step + 1) : finish(); }, iAm: a => { S.me.who = a; save("me"); scrollTo(0, 0); render(); $("#view h1").focus({ preventScroll: true }); }, notMe: () => { delete S.me.who; save("me"); render(); $("#whoq")?.focus(); },
   course: (a, b) => morph(b.closest(".ticket,.mini"), () => courseSheet(a, b.dataset.n)), person: a => personSheet(a), sharePerson: a => sharePeople([a]), pickOn: () => { picking = true; drawPicks(); }, pickEnd: endPick, pickCopy: () => copy(cards([...picked]), copied(picked.size)), pickShare: () => sharePeople([...picked]), copy: a => copy(a, a.includes("@") ? `${pl(a.split("; ").length, "address", "addresses")} copied.` : "Copied."),
   addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => addFiles({ pin: a }), jump: a => $("#" + a).scrollIntoView({ behavior: look.calm() ? "instant" : "smooth" }),
-  back: a => { const b = binned().find(x => x.id === a), open = $("#sheetTitle")?.textContent === "Bin" && $("#sheet").open; if (b) putBack(b); if (open) TOOL.bin(); },
+  ups: () => { sheet("Updates", "", '<div id="ups"></div>'); drawUps(); }, upClear,
+  back: a => { if (a === "ups") { S.me.cleared = (S.me.cleared || []).filter(k => !unclear.includes(k)); save("me"); toastEl.hidden = true; return $("#ups") && $("#sheet").open ? drawUps() : drawBell(); } const b = binned().find(x => x.id === a), open = $("#sheetTitle")?.textContent === "Bin" && $("#sheet").open; if (b) putBack(b); if (open) TOOL.bin(); },
   purge: a => { const L = binned().filter(b => a === "all" || b.id === a); if (!L.length || !confirm(a === "all" ? `Remove ${pl(L.length, "item")} for good? You can't get them back.` : "Remove this for good? You can't get it back.")) return; for (const b of L) { outOfBin(b); if (b.v) S.hide.push("gone " + b.v); } save("bin", "hide"); render(); TOOL.bin(); },
   upAgain: async a => { try { await store({ do: "again", id: a }); toast("Trying again. Give it about 5 minutes."); } catch (e) { toast(e.message); } await loadUps(true); },
   upDrop: async a => { const s = sending.findIndex(x => x.id === a); if (!confirm("Remove this from the upload list? A file that's already in OneDrive stays there.")) return; try { if (!a.startsWith("new")) await store({ do: "drop", id: a }); if (s >= 0) sending.splice(s, 1); S.ups = S.ups.filter(u => u.id !== a); await put("ups"); } catch (e) { toast(e.message); } fileRows(); },
@@ -653,7 +696,7 @@ const DO = {
   xdrop: a => { const id = toss("extra", S.extras.splice(+a, 1)[0]); save("extras", "bin"); render(); TOOL.extra(); toast("Moved to the bin.", id); }, ldrop: a => { const id = toss("link", S.me.links.splice(+a, 1)[0]); save("me", "bin"); TOOL.links(); toast("Moved to the bin.", id); },
   pick: () => $("#pick").click(), paste: async () => { try { const t = await navigator.clipboard.readText(); await take([new File([t], "From the Mail dashboard.json")]); } catch { toast("Couldn't read the clipboard. In the Mail dashboard, press Copy for College first."); } },
   connect: async () => { try { S.dir = await showDirectoryPicker({ id: "college", mode: "read" }); await save("dir"); await scan(); render(); toast(`Connected. ${pl(docs.length, "file")} found.`); } catch (e) { if (e.name !== "AbortError") toast("Couldn't open that folder: " + e.message); } },
-  reconnect: async () => { if (await S.dir.requestPermission({ mode: "read" }) === "granted") { await scan(); render(); } },
+  reconnect: async () => { if (await S.dir.requestPermission({ mode: "read" }) === "granted") { await scan(); render(); if ($("#ups") && $("#sheet").open) drawUps(); } },
   syncNow: async () => { await sync(); if (view === "setup") render(); toast(syncErr ? "Couldn't sync: " + syncErr + "." : "Your devices match."); },
   syncStop: () => { if (!confirm("Stop syncing on this device? Nothing is deleted. Changes here stay here until you choose the sync file again.")) return; S.sync = { off: 1 }; put("sync"); render(); },
   allP: () => { for (const x of getPlan().list) if (held(x) && !x.status) S.marks[x.key] = "P"; save("marks"); render(); },
@@ -693,7 +736,7 @@ addEventListener("keydown", e => { if (setting()) return; if (e.key === "Escape"
 history.scrollRestoration = "manual";
 let lastDay = today();
 const found = () => JSON.stringify([access, S.feed?.at, S.me.docs, S.od]);
-async function refresh() { if (document.hidden) return void sync(); if (setting()) return; const was = found(); await scan(); await sync(); await loadUps(); if (today() !== lastDay) { lastDay = sel = today(); render(); } else if (found() !== was) render(); else if (view === "today" && sel === today()) $("#dayS").textContent = summary(sel); }
+async function refresh() { if (document.hidden) return void sync(); if (setting()) return; const was = found(); await scan(); await sync(); await loadUps(); if (!S.me.since) { S.me.since = new Date().toISOString(); save("me"); } if (today() !== lastDay) { lastDay = sel = today(); render(); } else if (found() !== was) render(); else if (view === "today") { drawBell(); if (sel === today()) $("#dayS").textContent = summary(sel); } }
 (async () => {
   for (const k of Object.keys(S)) { const v = await tx("readonly", s => s.get(k)).catch(() => undefined); if (v !== undefined) S[k] = v; }
   // On your own machine, a pack in private/ loads by itself the first time.
