@@ -511,15 +511,15 @@ const fileName = n => { const s = safe(n), m = /\.\w{1,8}$/.exec(s)?.[0] || ""; 
 const subsOf = dir => { const m = new Map(); for (const p of [...docs.map(d => d.p), ...S.ups.map(u => u.path)]) { const [top, sub, file] = p.split("/"); if (file && top.toLowerCase() === dir.toLowerCase() && !m.has(sub.toLowerCase())) m.set(sub.toLowerCase(), sub); } return [...m.values()].sort((a, b) => a.localeCompare(b)); };
 function folderOf(c) { if (c.id === "-") return "General"; const n = {}; for (const d of docs) { const top = d.p.split("/"); if (top.length > 1 && !/^Course Outlines$/i.test(top[0]) && P.fileCourse([c], top[0] + "/")) n[top[0]] = (n[top[0]] || 0) + 1; } return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || safe(c.folder || c.name); }
 async function store(body) {
-  const r = await fetch(S.sync.url + "/functions/v1/up", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ i: await nameOf(S.sync.secret), ...body }) }).catch(() => { throw Error(navigator.onLine ? "The store can't be reached. It may be paused." : "You're offline."); });
-  const j = await r.json().catch(() => ({})); if (!r.ok) throw Error(j.error || `The store answered ${r.status}.`); return j;
+  const r = await fetch(S.sync.url + "/functions/v1/up", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ i: await nameOf(S.sync.secret), ...body }), signal: AbortSignal.timeout(2e4) }).catch(e => { throw Object.assign(Error(!navigator.onLine ? "You're offline." : e.name === "TimeoutError" ? "The store didn't answer." : "The store can't be reached. It may be paused."), { lost: true }); });
+  const j = await r.json().catch(() => null); if (!r.ok || !j) throw Error(j?.error || (r.ok ? "The store's answer was cut off. Try again." : `The store answered ${r.status}.`)); return j;
 }
 async function loadUps(force) {
   if (!S.sync?.secret || document.hidden || !force && loadUps.at > Date.now() - (S.ups.some(u => u.st === "sent") ? 5e4 : 6e5)) return; loadUps.at = Date.now();
   try { const [ups, od] = await Promise.all([store({ do: "list" }), store({ do: "files" }).catch(() => S.od)]); if (same([ups, od], [S.ups, S.od])) return; Object.assign(S, { ups, od }); await put("ups", "od"); useDocs(S.me.docs); if (view === "files") fileRows(); } catch { /* the next round tries again */ }
 }
 function upRow(u) {
-  const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `Uploading, ${s.pct}%. Keep this page open.` : u.st === "sent" ? `Uploaded. OneDrive gets it within about 5 minutes.${u.why ? " Trying again: " + u.why : ""}` : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : "The upload didn't finish. Remove it and add the file again.";
+  const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `${s.id.startsWith("new") ? "Starting" : `Uploading, ${s.pct}% of ${(s.size / 1e6).toFixed(1)} MB`}. Keep this page open.` : u.st === "sent" ? `Uploaded. OneDrive gets it within about 5 minutes.${u.why ? " Trying again: " + u.why : ""}` : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : "The upload didn't finish. Remove it and add the file again.";
   return `<li class="fromMail"><div class="doc"><span class="r">${esc(ext(n))}</span><span><b>${esc(n)}</b><small>${esc(c)}</small><small>${esc(say)}</small>${u.st === "failed" && !/^A different file/.test(u.why || "") ? `<button class="btn" data-do="upAgain" data-a="${esc(u.id)}">Try again</button>` : ""}</span></div>${s && !s.err ? "" : `<button class="x" data-do="upDrop" data-a="${esc(u.id)}" aria-label="Remove ${esc(n)}">×</button>`}</li>`;
 }
 let adding = null;
@@ -556,11 +556,12 @@ async function upload() {
     let name = fileName(f.name); const at = n => `${dir}/${n}`.toLowerCase(), taken = n => docs.find(d => d.p.toLowerCase() === at(n)) || S.ups.concat(sending).find(u => u.path.toLowerCase() === at(n) && u.st !== "done"), low = `/${name}`.toLowerCase(), was = [...docs, ...S.ups, ...sending].find(d => { const p = (d.p || d.path).toLowerCase(); return d.st !== "failed" && !d.err && p.startsWith(top.toLowerCase() + "/") && p.endsWith(low) && +(d.s ?? d.size) === f.size && (d.p || d.st !== "done" && d.st !== "new"); });
     if (was) { where = was.p || was.path; pinTo(where, a); had++; continue; } // the same file again, perhaps saved from your mail: just note what it's for
     for (let i = 2; taken(name); i++) name = fileName(f.name).replace(/(\.\w+)?$/, x => ` (${i})${x}`);
-    const job = { id: "new" + Math.random(), path: `${dir}/${name}`, size: f.size, pct: 0, st: "new" }; sending.push(job); if (view === "files") fileRows();
+    const job = { id: "new" + Math.random(), path: `${dir}/${name}`, size: f.size, pct: 0, st: "new" }; sending.push(job); const twice = b => store(b).catch(e => { if (e.lost) return store(b); throw e; }); // a lost request gets one more go
     try {
-      const { id, url } = await store({ do: "new", path: job.path, size: f.size }); job.id = id;
-      await new Promise((yes, no) => { const x = new XMLHttpRequest(); x.open("PUT", url); x.setRequestHeader("content-type", "application/octet-stream"); x.upload.onprogress = e => { const p = Math.floor(e.loaded / e.total * 100); if (p !== job.pct) { job.pct = p; if (view === "files") fileRows(); } }; x.onload = () => x.status < 300 ? yes() : no(Error(`The store refused the file (${x.status}).`)); x.onerror = () => no(Error("The connection dropped. Remove this and add the file again.")); x.send(f); });
-      await store({ do: "sent", id }); pinTo(job.path, a); sending.splice(sending.indexOf(job), 1);
+      if (view === "files") fileRows();
+      const { id, url } = await twice({ do: "new", path: job.path, size: f.size }); job.id = id; if (view === "files") fileRows();
+      await new Promise((yes, no) => { const x = new XMLHttpRequest(); let t; const wait = () => { clearTimeout(t); t = setTimeout(() => x.abort(), 6e4); }; x.open("PUT", url); x.setRequestHeader("content-type", "application/octet-stream"); x.upload.onprogress = e => { wait(); const p = Math.floor(e.loaded / e.total * 100); if (p !== job.pct) { job.pct = p; if (view === "files") fileRows(); } }; x.onload = () => x.status < 300 ? yes() : no(Error(`The store refused the file (${x.status}).`)); x.onerror = () => no(Error("The connection dropped. Remove this and add the file again.")); x.onabort = () => no(Error("The upload stopped moving for a minute. Remove this and add the file again.")); x.onloadend = () => clearTimeout(t); wait(); x.send(f); });
+      await twice({ do: "sent", id }); pinTo(job.path, a); sending.splice(sending.indexOf(job), 1);
     } catch (e) { job.err = e.message; }
     await loadUps(true); if (view === "files") fileRows();
   }
