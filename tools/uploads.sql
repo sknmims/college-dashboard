@@ -10,3 +10,6 @@ insert into storage.buckets (id, name, public, file_size_limit) values ('inbox',
 -- The names of the files in the OneDrive folder, kept up to date by the flow, so College can list them with the PC off. Names and sizes only.
 create table public.files (owner text not null references private.sync(id) on delete cascade, path text not null, key text not null, size bigint not null, at timestamptz not null default now(), primary key (owner, path));
 alter table public.files enable row level security; revoke all on public.files from anon, authenticated; -- no policies: only the function gets in
+-- Links in mail that the link flow can't save (Harvard, Google, Dropbox, folders), so College lists them under their course with the PC off. Address, shown name, course, the mail's subject and date.
+create table public.links (owner text not null references private.sync(id) on delete cascade, url text not null, name text not null, course text not null default '', mail text not null default '', at timestamptz not null, seen timestamptz not null default now(), primary key (owner, url));
+alter table public.links enable row level security; revoke all on public.links from anon, authenticated; -- no policies: only the function gets in

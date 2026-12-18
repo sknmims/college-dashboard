@@ -124,6 +124,7 @@ if (process.argv[2]) {
   const T = "2026-12-16", at = "2026-12-16T05:00:00.000Z", base = { today: T, now: 600, since: "2026-12-15T00:00:00Z" }, kinds = (x, o) => { const u = P.updates({ ...base, ...o }); return u[x].map(y => y.kind); };
   const docs = [{ p: "A/new.pdf", course: "a", t: 1 }, { p: "A/old.pdf", course: "a", t: 1 }], seen = { "A/new.pdf": Date.parse(at), "A/old.pdf": Date.parse("2026-12-14T00:00:00Z") };
   const u = P.updates({ ...base, docs, seen }); assert.deepEqual(u.news.map(x => x.p), ["A/new.pdf"]);
+  { const l = (url, seen) => ({ url, name: url, course: "X", seen }), n = P.updates({ ...base, links: [l("https://a/new", "2026-12-16T04:00:00.000+00:00"), l("https://a/old", "2026-12-14T04:00:00.000+00:00")] }).news; assert.deepEqual(n.map(x => [x.kind, x.link]), [["link", "https://a/new"]], "a link the flow sent after setup rings the bell once"); }
   assert.deepEqual(kinds("news", { docs, seen, cleared: [u.news[0].key] }), []); assert.deepEqual(kinds("news", { docs, seen: { ...seen, "A/new.pdf": Date.parse(at) + 1 }, cleared: [u.news[0].key] }), ["file"]); // a newer copy shows again
   assert.deepEqual(kinds("news", { docs, seen, since: "" }), []); // the first visit doesn't list everything you already have
   const d = (date, start = "", kind = "deadline") => ({ title: "x", date, start, kind });

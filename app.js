@@ -14,7 +14,7 @@ const PAPERS = ["#ffd65c", "#8fe0a8", "#8ccbff", "#ffa95c", "#ffa3c4", "#c3b1ff"
 /* ---------- storage: one key-value store on this device ---------- */
 const idb = new Promise((ok, no) => { const r = indexedDB.open("college", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const tx = async (mode, f) => { const s = (await idb).transaction("kv", mode).objectStore("kv"), r = f(s); return new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); };
-const S = { batch: null, me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], bin: [], pins: {}, ups: [], od: [], co: "", dir: null, step: 0, sync: null };
+const S = { batch: null, me: {}, marks: {}, extras: [], tasks: [], got: {}, sap: null, feed: null, hide: [], bin: [], pins: {}, ups: [], od: [], links: [], co: "", dir: null, step: 0, sync: null };
 const put = (...ks) => { plan = null; return Promise.all(ks.map(k => tx("readwrite", s => s.put(S[k], k)))).catch(e => toast("Couldn't save on this device: " + e.message)); };
 const save = (...ks) => { if (ks.some(k => k === "batch" || SHARED.includes(k))) syncSoon(); return put(...ks); };
 
@@ -23,6 +23,7 @@ let plan = null, view = "today", sel = today(), week0 = null, weekOf = "me", doc
 const B = () => S.batch, byId = id => id && (B()?.people.find(p => uid(p) === id) || B()?.people.find(p => p.sap === id || p.email === id) || (x => x.length === 1 ? x[0] : null)(B()?.people.filter(p => norm(p.name) === id.split("|")[0]) || [])) || null, me = () => byId(S.me.who);
 const course = id => B().courses.find(c => c.id === id) || { id, name: id, short: id, sessions: [], evaluation: [] };
 const paper = id => PAPERS[Math.max(0, B().courses.findIndex(c => c.id === id)) % PAPERS.length];
+const mailFiles = () => { const fs = S.feed?.files || [], had = new Set(fs.map(f => f.link)); return [...fs, ...S.links.filter(l => !had.has(l.url)).map(l => ({ name: l.name, course: l.course, link: l.url, at: l.at, from: "" }))]; };
 const feedItems = () => (S.feed?.items || []).filter(i => !S.hide.includes(i.key));
 function getPlan() {
   if (plan) return plan;
@@ -190,7 +191,7 @@ function todayView() {
 function updates() {
   const seen = Object.fromEntries(S.od.map(u => [u.path, Date.parse(u.at)]));
   return P.updates({
-    today: today(), now: nowMin(), since: S.me.since, cleared: S.me.cleared, docs, seen, items: feedItems(), mails: S.feed?.mails, dated: dated(), list: getPlan().list, ups: S.ups, feedAt: S.feed?.at, mail: S.me.mail, locked: !!S.dir && access !== "granted",
+    today: today(), now: nowMin(), since: S.me.since, cleared: S.me.cleared, docs, seen, items: feedItems(), mails: S.feed?.mails, dated: dated(), list: getPlan().list, ups: S.ups, links: S.links, feedAt: S.feed?.at, mail: S.me.mail, locked: !!S.dir && access !== "granted",
     low: mine().map(c => ({ id: c.id, ...statsOf(c) })).filter(s => s.pct != null && s.canMiss <= 0).map(s => ({ id: s.id, canMiss: s.canMiss, pct: Math.round(s.pct) }))
   });
 }
@@ -208,7 +209,7 @@ function upText(x) {
     sort: () => [ICON.files, x.title, [`${pl(x.n, "file")} without a course`, x.from, came], "Open the mail to see which course they belong to.", link],
     unmarked: () => [ICON.today, `Mark attendance for ${pl(x.n, "class", "classes")}`, ["Last one on " + short(x.day)], "", go("attendance")], clash: () => [ICON.attendance, `SAP disagrees with you on ${pl(x.n, "class", "classes")}`, ["Open Attendance to see which"], "", go("attendance")],
     upload: () => [ICON.files, x.title, ["OneDrive didn't take this upload"], x.note, go("files")], locked: () => [ICON.files, "Let College read your folder again", ["Your browser asks for this now and then"], "", 'data-do="reconnect"'],
-    stale: () => [ICON.mail, "Open the Mail dashboard", [`Nothing new from it since ${came}`], "", link], file: () => [esc(ext(x.p)), docName(x.p), [c || "Not matched to a course", came], "", `data-do="doc" data-a="${esc(x.p)}"`],
+    stale: () => [ICON.mail, "Open the Mail dashboard", [`Nothing new from it since ${came}`], "", link], file: () => [esc(ext(x.p)), docName(x.p), [c || "Not matched to a course", came], "", `data-do="doc" data-a="${esc(x.p)}"`], link: () => ["link", x.title, [c || "Not matched to a course", came], "", link],
     items: () => { const [i] = x.items, n = x.items.length, cs = new Set(x.items.map(y => findCourse(B().courses, y.course)?.name || y.course)), who = cs.size === 1 ? [...cs][0] : ""; return n > 1 ? [ICON.mail, `${who ? who + ": " : ""}${n} dates added`, [[...new Set(x.items.map(y => WHAT[y.type]))].join(", "), i.from, came], "", link] : [ICON.mail, i.title, [WHAT[i.type], who, i.date && short(i.date) + (i.start ? ", " + t12(i.start) : ""), i.room && "Room " + i.room, i.from], i.check, link]; },
     low: () => [ICON.attendance, x.canMiss < 0 ? `${c} is below your attendance limit` : `You can't miss another ${c} class`, [x.pct + "% now"], "", go("attendance")]
   }[x.kind]();
@@ -353,7 +354,7 @@ function personSheet(id) {
 const ff = { q: "", c: "" };
 function fileRows() {
   const q = norm(ff.q), hit = s => !q || q.split(" ").every(w => norm(s).includes(w)), have = new Set(docs.map(d => norm(docName(d.p))));
-  const mail = (S.feed?.files || []).filter(f => !have.has(norm(docName(f.name))) && !S.hide.includes("file " + f.link + f.name) && hit(f.name + f.course) && (!ff.c || findCourse(B().courses, f.course)?.id === ff.c));
+  const mail = mailFiles().filter(f => !have.has(norm(docName(f.name))) && !S.hide.includes("file " + f.link + f.name) && hit(f.name + f.course) && (!ff.c || findCourse(B().courses, f.course)?.id === ff.c));
   const way = S.ups.filter(u => u.st !== "done").concat(sending.filter(s => !S.ups.some(u => u.id === s.id)));
   const groups = [...mine(), ...B().courses.filter(c => !mine().includes(c)), { id: "", name: "Everything else" }].map(c => [c, docs.filter(d => d.course === c.id && (!ff.c || ff.c === c.id) && hit(d.p + " " + c.name)).sort((a, b) => (a.sessions[0] || 0) - (b.sessions[0] || 0) || a.p.localeCompare(b.p))]).filter(([, d]) => d.length);
   $("#flist").innerHTML = (way.length ? `<section class="group"><h2>On the way to OneDrive</h2><ul class="list">${way.map(upRow).join("")}</ul></section>` : "") + (mail.length ? `<section class="group"><h2>${access === "granted" || fromPC() ? "In your mail, not in your folder yet" : "Files in your mail"}</h2>${access === "granted" || fromPC() ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 40).map(f => `<li class="fromMail"><a class="doc" ${f.link ? `href="${esc(f.link)}" target="_blank" rel="noopener"` : ""}><span class="r">${esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([findCourse(B().courses, f.course)?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small></span></a><button class="x" data-do="drop" data-a="${esc("file:file " + f.link + f.name)}" aria-label="Remove ${esc(f.name)} from this list" title="Remove from this list">×</button></li>`).join("")}</ul></section>` : "")
@@ -492,7 +493,7 @@ const toss = (k, x, v) => { const id = Math.random().toString(36).slice(2, 10); 
 // Things removed before there was a bin have only their key. The mail list still has the rest.
 function binned() {
   const seen = new Set(), known = new Set(S.bin.map(b => b.v)), out = S.bin.filter(b => !b.v || S.hide.includes(b.v) && !seen.has(b.v) && seen.add(b.v));
-  for (const v of S.hide) { if (known.has(v) || v.startsWith("gone ") || S.hide.includes("gone " + v)) continue; const i = S.feed?.items.find(x => x.key === v), f = S.feed?.files.find(x => "file " + x.link + x.name === v); if (i || f) out.push({ id: "v" + v, k: i ? "item" : "file", x: i || f, v, at: "" }); }
+  for (const v of S.hide) { if (known.has(v) || v.startsWith("gone ") || S.hide.includes("gone " + v)) continue; const i = S.feed?.items.find(x => x.key === v), f = mailFiles().find(x => "file " + x.link + x.name === v); if (i || f) out.push({ id: "v" + v, k: i ? "item" : "file", x: i || f, v, at: "" }); }
   return out.sort((a, b) => b.at.localeCompare(a.at));
 }
 const binButton = () => binned().length ? `<button class="btn" data-do="tool" data-a="bin">Bin (${binned().length})</button>` : "";
@@ -516,7 +517,7 @@ async function store(body) {
 }
 async function loadUps(force) {
   if (!S.sync?.secret || document.hidden || !force && loadUps.at > Date.now() - (S.ups.some(u => u.st === "sent") ? 5e4 : 6e5)) return; loadUps.at = Date.now();
-  try { const [ups, od] = await Promise.all([store({ do: "list" }), store({ do: "files" }).catch(() => S.od)]); if (same([ups, od], [S.ups, S.od])) return; Object.assign(S, { ups, od }); await put("ups", "od"); useDocs(S.me.docs); if (view === "files") fileRows(); } catch { /* the next round tries again */ }
+  try { const [ups, od, links] = await Promise.all([store({ do: "list" }), store({ do: "files" }).catch(() => S.od), store({ do: "links" }).catch(() => S.links)]); if (same([ups, od, links], [S.ups, S.od, S.links])) return; Object.assign(S, { ups, od, links }); await put("ups", "od", "links"); useDocs(S.me.docs); if (view === "files") fileRows(); } catch { /* the next round tries again */ }
 }
 function upRow(u) {
   const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `${s.id.startsWith("new") ? "Starting" : `Uploading, ${s.pct}% of ${(s.size / 1e6).toFixed(1)} MB`}. Keep this page open.` : u.st === "sent" ? `Uploaded. OneDrive gets it within about 5 minutes.${u.why ? " Trying again: " + u.why : ""}` : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : "The upload didn't finish. Remove it and add the file again.";
@@ -691,7 +692,7 @@ const DO = {
   purge: a => { const L = binned().filter(b => a === "all" || b.id === a); if (!L.length || !confirm(a === "all" ? `Remove ${pl(L.length, "item")} for good? You can't get them back.` : "Remove this for good? You can't get it back.")) return; for (const b of L) { outOfBin(b); if (b.v) S.hide.push("gone " + b.v); } save("bin", "hide"); render(); TOOL.bin(); },
   upAgain: async a => { try { await store({ do: "again", id: a }); toast("Trying again. Give it about 5 minutes."); } catch (e) { toast(e.message); } await loadUps(true); },
   upDrop: async a => { const s = sending.findIndex(x => x.id === a); if (!confirm("Remove this from the upload list? A file that's already in OneDrive stays there.")) return; try { if (!a.startsWith("new")) await store({ do: "drop", id: a }); if (s >= 0) sending.splice(s, 1); S.ups = S.ups.filter(u => u.id !== a); await put("ups"); } catch (e) { toast(e.message); } fileRows(); },
-  moreNext: () => { allNext = !allNext; drawNext(); }, seen: () => { S.me.fresh = 0; save("me"); }, drop: a => { const [k, ...r] = a.split(":"), v = r.join(":"); if (k === "file" && !confirm(`Remove “${S.feed.files.find(f => "file " + f.link + f.name === v)?.name}” from this list?\n\nIt goes to the bin. The mail and the file stay where they are.`)) return; const id = k === "task" ? toss("task", S.tasks.splice(+v, 1)[0]) : toss(k === "file" ? "file" : "item", k === "file" ? S.feed.files.find(f => "file " + f.link + f.name === v) : S.feed.items.find(i => i.key === v), v); if (k !== "task") { S.hide = S.hide.filter(x => x !== "gone " + v); S.hide.push(v); } save("bin", "tasks", "hide"); render(); toast("Moved to the bin.", id); },
+  moreNext: () => { allNext = !allNext; drawNext(); }, seen: () => { S.me.fresh = 0; save("me"); }, drop: a => { const [k, ...r] = a.split(":"), v = r.join(":"); if (k === "file" && !confirm(`Remove “${mailFiles().find(f => "file " + f.link + f.name === v)?.name}” from this list?\n\nIt goes to the bin. The mail and the file stay where they are.`)) return; const id = k === "task" ? toss("task", S.tasks.splice(+v, 1)[0]) : toss(k === "file" ? "file" : "item", k === "file" ? mailFiles().find(f => "file " + f.link + f.name === v) : S.feed.items.find(i => i.key === v), v); if (k !== "task") { S.hide = S.hide.filter(x => x !== "gone " + v); S.hide.push(v); } save("bin", "tasks", "hide"); render(); toast("Moved to the bin.", id); },
   wk: a => { const base = week0; go("week", false); week0 = +a ? P.addDays(base, +a) : null; if (!+a) sel = tapeDay(today()); weekView(); }, pall: () => peopleRows(true),
   freeWith: a => TOOL.free(a), freeDrop: a => { circle = circle.filter(x => x !== a); if (!circle.length) circle = [S.me.who]; TOOL.free(); }, freeClear: () => { circle = [S.me.who]; TOOL.free(); }, addGroup: k => { const u = me(); for (const p of B().people) if (p[k] && p[k] === u[k] && (k !== "sg" || p.div === u.div) && !circle.includes(uid(p))) circle.push(uid(p)); TOOL.free(); },
   xdrop: a => { const id = toss("extra", S.extras.splice(+a, 1)[0]); save("extras", "bin"); render(); TOOL.extra(); toast("Moved to the bin.", id); }, ldrop: a => { const id = toss("link", S.me.links.splice(+a, 1)[0]); save("me", "bin"); TOOL.links(); toast("Moved to the bin.", id); },
