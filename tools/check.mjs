@@ -107,6 +107,13 @@ if (process.argv[2]) {
   const s = "s".repeat(43), t = await lock(s, "Ünï ✓"); assert.equal(await unlock(s, t), "Ünï ✓"); await assert.rejects(unlock("t".repeat(43), t)); assert.match(await nameOf(s), /^[0-9a-f]{64}$/);
   const ok = { url: "https://abc.supabase.co", key: "sb_publishable_abcdefgh", secret: s }; assert.deepEqual(cleanSync({ kind: "sync", ...ok }), ok); for (const bad of [{ url: "https://evil.example" }, { secret: "short" }, { key: "" }]) assert.throws(() => cleanSync({ ...ok, ...bad }));
 }
+// Your marks checked against SAP, with the pattern real reports show: a class left out and held on a Saturday instead
+{
+  const tb = { term: { start: "2026-12-14", classesEnd: "2026-12-31" }, calendar: [], courses: [{ id: "a", name: "Alpha Studies", sessions: [] }], electives: [], grids: { Z: { cells: [[1, "08:30", "09:50", "a", ""], [3, "08:30", "09:50", "a", ""]] } } }, r = (date, status, start = "08:30") => ({ course: "Alpha Studies", date, start, status });
+  const list = term(tb, { div: "Z" }, { marks: { "2026-12-14|08:30|a": "P", "2026-12-16|08:30|a": "P", "2026-12-23|08:30|a": "X" }, sap: { rows: [r("2026-09-14", "P"), r("2026-12-14", "P"), r("2026-12-19", "P", "11:50"), r("2026-12-21", "A"), r("2026-12-21", "P", "14:00"), r("2026-12-23", "A"), r("2026-12-28", "NU")] } }), v = P.verify(list, x => x.date < "2026-12-30"), d = k => v[k].map(x => x.date.slice(8) + " " + x.start);
+  assert.deepEqual(["ok", "diff", "ask", "sap", "skip", "wait", "extra"].map(d), [["14 08:30"], ["23 08:30"], ["21 08:30"], ["19 11:50", "21 14:00"], ["16 08:30"], ["28 08:30"], ["19 11:50", "21 14:00"]]);
+  assert.equal(v.skip[0].moved.date, "2026-12-19"); assert.equal(v.last.a, "2026-12-23");
+}
 // Files matched to the outline's readings
 {
   const c = { id: "x", name: "Strategy Basics", book: "Hill, Strategy, 13th ed.", sessions: [[1, "Intro", "Case 1: Roku 2021. Textbook pp. 10-17"], [2, "Maps", "Strategy Maps. Case: Acme Inc. in Pune"], [3, "More", "Case 1: Roku 2021"]], evaluation: [] };

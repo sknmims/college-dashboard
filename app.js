@@ -156,7 +156,7 @@ function ticket(x, i) {
     ${ses?.[2] || files.length ? `<div class="reads">${ses?.[2] ? `<p>Read: ${esc(ses[2])}</p>` : ""}${files.join("")}</div>` : ""}
     <ol class="stages" aria-label="Session ${x.n || "not counted"} of ${total}">${Array.from({ length: total }, (_, k) => { const y = list[k], s = y && held(y) ? y.status : ""; return `<li class="${s === "P" ? "p" : s === "A" ? "a" : ""}${x.n === k + 1 ? " cur" : ""}" aria-hidden="true">${k + 1}</li>`; }).join("")}</ol></div>
   <div class="stub">${was ? `<button class="punch" data-do="mark" data-a="P" aria-pressed="${st === "P"}" aria-label="I attended ${esc(c.name)}">Punch</button>
-    ${x.sap && x.sap !== "NU" ? `<small>${x.conflict ? "SAP disagrees" : "Marked in SAP"}</small>` : `<div class="alt"><button data-do="mark" data-a="A" aria-pressed="${st === "A"}">Missed</button><button data-do="mark" data-a="X" aria-pressed="${st === "X"}">Not held</button></div>`}`
+    ${x.sap && x.sap !== "NU" ? `<small>${x.conflict ? `SAP says ${SAID[x.sap].toLowerCase()}` : x.mark === x.sap ? "✓ SAP agrees" : "From SAP"}</small>` : `<div class="alt"><button data-do="mark" data-a="A" aria-pressed="${st === "A"}">Missed</button><button data-do="mark" data-a="X" aria-pressed="${st === "X"}">Not held</button></div>`}`
     : `<span class="num">${x.n || ""}</span><small>${x.n ? "session" : ""}</small><div class="alt"><button data-do="mark" data-a="X" aria-pressed="${st === "X"}">Called off</button></div>`}</div></article>`;
 }
 function summary(d) {
@@ -281,7 +281,7 @@ function wireTape() {
 }
 function mark(btn, v) {
   const el = btn.closest(".ticket"), key = el.dataset.key, x = getPlan().list.find(y => y.key === key); if (!x) return;
-  if (x.sap && x.sap !== "NU") return toast("SAP already has this class marked. Add a newer report to change it.");
+  if (x.sap && x.sap !== "NU") return toast("SAP already has this class. If it's wrong, settle it on the Attendance page.");
   const was = S.marks[key], undo = was === v; undo ? delete S.marks[key] : S.marks[key] = v;
   if (undo && x.status === "X" && !was) S.marks[key] = "";
   save("marks"); const n = getPlan().list.find(y => y.key === key) || x, st = n.status || "";
@@ -412,19 +412,45 @@ function filesView() {
 }
 
 /* ---------- attendance ---------- */
-function attRow(name, p, rows, s, min) {
-  const say = s.pct == null ? "No classes marked yet." : s.need ? `Attend the next ${pl(s.need, "class", "classes")} to get back to ${min}%.` : s.canMiss < 0 ? `Below ${min}% for the trimester, even with full attendance from here.` : s.canMiss === 0 ? "You can't miss another one." : `You can miss ${s.canMiss} more.`;
-  return `<li class="${s.pct != null && (s.pct < min || s.canMiss < 0) ? "low" : ""}" style="--p:${p}"><span class="edge"></span><div class="in"><h3>${esc(name)}</h3><p class="say">${say}</p><small>${s.held ? `${s.present} of ${s.held} held` : ""}${s.left ? `${s.held ? ", " : ""}${s.left} to go` : ""}${s.pending ? `, ${s.pending} not updated in SAP` : ""}${s.exempt ? `, ${s.exempt} exempt or late admission, not counted` : ""}</small>
-  <div class="holes" aria-hidden="true">${rows.map(r => `<i class="${["P", "A", "E", "L"].includes(r.status) ? r.status : ""} ${r.conflict ? "c" : ""}" title="${esc(r.date ? short(r.date) : "")}"></i>`).join("")}</div></div><div class="big">${s.pct == null ? "–" : Math.round(s.pct * 10) / 10 + "%"}</div></li>`;
+const SAID = { P: "Present", A: "Absent", X: "Not held", E: "Exempt", L: "Late admission", NU: "Not updated" }, CHECK = { ok: "SAP agrees", diff: "SAP differs", ask: "SAP says absent", sap: "From SAP", skip: "Not in SAP", wait: "Waiting for SAP" };
+function attRow(name, p, rows, s, min, upTo) {
+  const say = s.pct == null ? "No classes marked yet." : s.need ? `Attend the next ${pl(s.need, "class", "classes")} to get back to ${min}%.` : s.canMiss < 0 ? `Below ${min}% for the trimester, even with full attendance from here.` : s.canMiss === 0 ? "You can't miss another one." : `You can miss ${s.canMiss} more.`, past = rows.filter(r => r.status || r.check);
+  return `<li class="${s.pct != null && (s.pct < min || s.canMiss < 0) ? "low" : ""}" style="--p:${p}"><span class="edge"></span><div class="in"><h3>${esc(name)}</h3><p class="say">${say}</p><small>${[s.held && `${s.present} of ${s.held} held`, s.left && `${s.left} to go`, upTo && `SAP entered up to ${short(upTo)}`, s.exempt && `${s.exempt} exempt or late admission, not counted`].filter(Boolean).join(", ")}</small>
+  <div class="holes" aria-hidden="true">${rows.map(r => `<i class="${["P", "A", "E", "L"].includes(r.status) ? r.status : ""} ${r.check || ""} ${r.extra ? "ex" : ""}"></i>`).join("")}</div>
+  ${past.length ? `<details class="by"><summary>Class by class</summary><ul>${past.map(r => `<li class="${r.check || ""}"><span>${short(r.date)}, ${t12(r.start)}${r.extra ? " <em>Extra</em>" : ""}</span><b>${SAID[r.status] || "Not marked"}</b><small>${CHECK[r.check] || ""}</small></li>`).join("")}</ul></details>` : ""}</div><div class="big">${s.pct == null ? "–" : Math.round(s.pct * 10) / 10 + "%"}</div></li>`;
+}
+// A browser add-on can fetch the report once you have signed in to SAP. Without it, you add the PDF yourself.
+const sapOn = () => !!document.documentElement.dataset.sapButton;
+addEventListener("message", e => {
+  const d = e.data; if (e.source !== window || d?.college !== "sap-done") return; if (d.error) return sheet("No attendance from SAP", "", `<p>${esc(String(d.error).slice(0, 400))}</p><p class="soft">${SAPHOURS} Your attendance here is unchanged.</p>`);
+  try { take([new File([Uint8Array.from(atob(d.pdf), c => c.charCodeAt(0))], "SAP attendance.pdf")], true); } catch { toast("SAP's report didn't come through. Try again."); }
+});
+const SAPHOURS = "The college opens SAP attendance from 6 pm to 7 am.";
+const sapOpen = () => { const h = +new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone: "Asia/Kolkata" }).format(new Date()); return h >= 18 || h < 7; };
+function sapGet(anyway) {
+  if (!anyway && !sapOpen()) return sheet("SAP attendance is closed now", "", `<p>${SAPHOURS} Until then you can sign in, but its attendance page only shows an error.</p><button class="btn" data-do="sapGet" data-a="1">Try anyway</button>`);
+  if ($("#sheet").open) $("#sheet").close(); const { name, start, end } = B().term; postMessage({ college: "sap-start", term: name, from: start, to: today() < end ? today() : end }, location.origin); toast("Sign in on the SAP tab. Your attendance comes here by itself.");
+}
+// How your own marks compare with SAP, then only the classes that need you
+function sapPanel(v) {
+  const at = S.me.sapAt && new Date(S.me.sapAt), when = at ? `${short(P.ymd(at))}, ${t12(`${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`)}` : "";
+  if (!S.sap) return at ? `<p class="soft">Checked ${when}. SAP has nothing for this trimester yet.</p>` : "";
+  const look = [...v.diff, ...v.ask, ...v.skip].sort((a, b) => b.date.localeCompare(a.date)), n = [["ok", v.ok.length, "SAP agrees"], ["diff", look.length, look.length === 1 ? "needs a look" : "need a look"], ["wait", v.wait.length, "waiting for SAP"], ["sap", v.sap.length, "only SAP has marked"], ["ex", v.extra.length, v.extra.length === 1 ? "extra class" : "extra classes"]];
+  const act = (x, m, t) => `<button class="btn" data-do="settle" data-a="${esc(x.key)}" data-n="${m}">${t}</button>`, row = x => `<li style="--p:${paper(x.course)}"><span class="edge"></span><div><b>${esc(course(x.course).name)}</b><small>${short(x.date)}, ${t12(x.start)}${x.extra ? ", extra class" : ""}</small>${x.check === "skip" ? `<small>${x.moved ? `Probably moved to ${short(x.moved.date)}, ${t12(x.moved.start)}.` : "SAP has later classes but not this one."}</small>` : ""}</div>
+    <dl><div><dt>You</dt><dd class="${x.mark || "none"}">${SAID[x.mark] || "Not marked"}</dd></div><div><dt>SAP</dt><dd class="${x.sap || "none"}">${SAID[x.sap] || "No entry"}</dd></div></dl>
+    <div class="row">${x.check === "diff" ? act(x, x.sap, "SAP is right") : x.check === "ask" ? act(x, "A", "I was absent") + act(x, "P", "I was there") : act(x, "X", "It wasn't held")}</div></li>`;
+  return `<section class="ver"><div class="top"><h2>Checked against SAP</h2><small>${when}</small></div><ul class="tally">${n.filter(([k, c]) => c || k === "ok").map(([k, c, t]) => `<li><i class="${k}" aria-hidden="true"></i><b>${c}</b><span>${t}</span></li>`).join("")}</ul></section>
+  ${look.length ? `<section class="look"><h2>Needs a look</h2><ul>${look.map(row).join("")}</ul>${v.diff.length ? `<p class="soft">The rulebook gives you three days from publication to report a wrong entry in writing.</p><button class="btn" data-do="clash">Copy a message to send</button>` : ""}</section>` : ""}
+  ${v.extra.length ? `<details class="ver by"><summary>${pl(v.extra.length, "extra class", "extra classes")} in SAP, outside your timetable</summary><ul>${v.extra.map(x => `<li class="${x.check}"><span><strong>${esc(course(x.course).name)}</strong> ${short(x.date)}, ${t12(x.start)}</span><b>${SAID[x.sap]}</b><small>${CHECK[x.check]}</small></li>`).join("")}</ul></details>` : ""}`;
 }
 function attendanceView() {
-  const b = B(), min = S.me.min || b.term.minAttendance || 80, pl0 = getPlan().list, blank = pl0.filter(x => held(x) && !x.status), clash = pl0.filter(x => x.conflict), other = {};
+  const b = B(), min = S.me.min || b.term.minAttendance || 80, pl0 = getPlan().list, blank = pl0.filter(x => held(x) && !x.status), other = {}, v = S.sap ? P.verify(pl0, held) : { last: {} };
   for (const r of S.sap?.rows || []) if (!findCourse(b.courses, r.course)) (other[r.course] ||= []).push(r);
-  $("#view").innerHTML = `<div class="top"><h1>Attendance</h1><button class="btn main" data-do="pick">Add SAP report</button></div>
-  <p class="soft">You need ${min}% in each course to sit its term-end exam. ${S.sap ? `SAP report covers ${esc(S.sap.session || "your classes")}, ${S.sap.rows.length} classes.` : "Punch tickets as you go, or add the SAP attendance PDF for the official count."}</p>
-  ${clash.length ? `<div class="note"><b>SAP disagrees with you on ${pl(clash.length, "class", "classes")}.</b> The rulebook gives you three days from publication to report it in writing.<ul>${clash.map(x => `<li>${esc(course(x.course).name)}, ${short(x.date)}, ${t12(x.start)}: you marked ${x.mark === "P" ? "present" : "absent"}, SAP says ${x.sap === "P" ? "present" : "absent"}</li>`).join("")}</ul><button class="btn" data-do="clash">Copy a message to send</button></div>` : ""}
-  ${blank.length ? `<div class="note"><b>${pl(blank.length, "class", "classes")} not punched yet.</b> <button class="btn" data-do="allP">I attended all of them</button></div>` : ""}
-  <ul class="att">${mine().map(c => attRow(c.name, paper(c.id), pl0.filter(x => x.course === c.id && x.status !== "X"), statsOf(c), min)).join("")}</ul>
+  $("#view").innerHTML = `<div class="top"><h1>Attendance</h1><div class="row"><button class="btn ${sapOn() ? "" : "main"}" data-do="pick">Add SAP report</button>${sapOn() ? '<button class="btn main" data-do="sapGet">Get from SAP</button>' : ""}</div></div>
+  <p class="soft">You need ${min}% in each course to sit its term-end exam.${S.sap ? "" : " Punch tickets as you go. A SAP report then checks your marks."}</p>
+  ${sapPanel(v)}
+  ${blank.length ? `<div class="todo"><span><b>${pl(blank.length, "class", "classes")}</b> you haven't marked</span><button class="btn" data-do="allP">I attended all of them</button></div>` : ""}
+  <ul class="att">${mine().map(c => attRow(c.name, paper(c.id), pl0.filter(x => x.course === c.id && x.status !== "X"), statsOf(c), min, v.last[c.id])).join("")}</ul>
   ${Object.keys(other).length ? `<section class="group"><h2>Also in your SAP report</h2><ul class="att">${Object.entries(other).map(([n, r]) => attRow(n, "#d5d9e0", r, P.attendance(r, { min }), min)).join("")}</ul></section>` : ""}`;
 }
 
@@ -663,7 +689,7 @@ function find() {
 }
 
 /* ---------- bringing files in ---------- */
-async function take(files) {
+async function take(files, live) { // "live" is a report fetched from SAP just now
   const got = [], bad = [], notes = [], said = [];
   toast(`Reading ${pl(files.length, "file")}…`);
   const forFolder = [];
@@ -681,7 +707,7 @@ async function take(files) {
     if (["courses", "people", "timetable", "electives"].includes(g.type)) {
       const r = addCourses(g, notes); r.bad ? bad.push(`${g.name}: ${r.bad}`) : said.push(r.said);
     }
-    if (g.type === "attendance") { const p = me(); if (d.missing) notes.push(`${pl(d.missing, "row")} of the SAP report couldn't be read.`); if (!p && byId(d.sap)) S.me.who = uid(byId(d.sap)); if (p?.sap && d.sap && p.sap !== d.sap && !confirm(`This attendance report is for SAP ID ${d.sap}, not you. Use it anyway?`)) continue; S.sap = d; said.push(`${d.rows.length} classes from SAP`); }
+    if (g.type === "attendance") { const p = me(); if (live && (!p?.sap || p.sap === d.sap)) S.me.sapAt = new Date().toISOString(); if (!d.rows.length) { notes.push(`SAP has no classes marked yet${d.session ? " for " + d.session : ""}. Your attendance here is unchanged.`); continue; } if (d.missing) notes.push(`${pl(d.missing, "row")} of the SAP report couldn't be read.`); if (!p && byId(d.sap)) S.me.who = uid(byId(d.sap)); if (p?.sap && d.sap && p.sap !== d.sap && !confirm(`This attendance report is for SAP ID ${d.sap}, not you. Use it anyway?`)) continue; S.sap = d; said.push(`${d.rows.length} classes from SAP`); }
     if (g.type === "sync") { if (S.sync?.secret !== d.secret) S.sync = d; if (phone) { S.dir = null; access = ""; put("dir"); } said.push("phone and PC sync"); }
     if (g.type === "mail") said.push(takeFeed(d) ? `${pl(d.items.length, "item")} from mail` : "mail items you already have");
   }
@@ -731,7 +757,7 @@ const DO = {
   mark: (a, b) => mark(b, a), doc: a => openDoc(a), find, close: () => $("#sheet").close(), tool: (a, b) => TOOL[a](b.dataset.n), claude: () => TOOL.claude(),
   step: a => step(+a), finish, next: () => { if ($$("#view input[type=url]").some(i => !i.reportValidity())) return; S.step < 4 ? step(S.step + 1) : finish(); }, iAm: a => { S.me.who = a; save("me"); scrollTo(0, 0); render(); $("#view h1").focus({ preventScroll: true }); }, notMe: () => { delete S.me.who; save("me"); render(); $("#whoq")?.focus(); },
   course: (a, b) => morph(b.closest(".ticket,.mini"), () => courseSheet(a, b.dataset.n)), person: a => personSheet(a), sharePerson: a => sharePeople([a]), pickOn: () => { picking = true; drawPicks(); }, pickEnd: endPick, pickCopy: () => copy(cards([...picked]), copied(picked.size)), pickShare: () => sharePeople([...picked]), copy: a => copy(a, a.includes("@") ? `${pl(a.split("; ").length, "address", "addresses")} copied.` : "Copied."),
-  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => addFiles({ pin: a, back: $("#sheet").open }), setLink, addLink: a => addLink(JSON.parse(a)), useLink: (a, b) => pinLink(a, JSON.parse(b.dataset.to)),
+  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => addFiles({ pin: a, back: $("#sheet").open }), sapGet, setLink, addLink: a => addLink(JSON.parse(a)), useLink: (a, b) => pinLink(a, JSON.parse(b.dataset.to)),
   linkOff: a => { if (S.pins[a]?.u && !confirm(`Remove the link “${S.pins[a].nm}”? You added it yourself, so it goes for good.`)) return; pinLink(a); }, jump: a => $("#" + a).scrollIntoView({ behavior: look.calm() ? "instant" : "smooth" }),
   ups: () => { sheet("Updates", "", '<div id="ups"></div>'); drawUps(); }, upClear,
   back: a => { if (a === "ups") { S.me.cleared = (S.me.cleared || []).filter(k => !unclear.includes(k)); save("me"); toastEl.hidden = true; return $("#ups") && $("#sheet").open ? drawUps() : drawBell(); } const b = binned().find(x => x.id === a), open = $("#sheetTitle")?.textContent === "Bin" && $("#sheet").open; if (b) putBack(b); if (open) TOOL.bin(); },
@@ -748,7 +774,8 @@ const DO = {
   syncNow: async () => { await sync(); if (view === "setup") render(); toast(syncErr ? "Couldn't sync: " + syncErr + "." : "Your devices match."); },
   syncStop: () => { if (!confirm("Stop syncing on this device? Nothing is deleted. Changes here stay here until you choose the sync file again.")) return; S.sync = { off: 1 }; put("sync"); render(); },
   allP: () => { for (const x of getPlan().list) if (held(x) && !x.status) S.marks[x.key] = "P"; save("marks"); render(); },
-  clash: () => copy(`Dear Sir/Madam,\n\nMy attendance in the SAP report doesn't match the classes below. Could you please check them?\n\n${getPlan().list.filter(x => x.conflict).map(x => `- ${course(x.course).name}, ${short(x.date)}, ${t12(x.start)}: I was ${x.mark === "P" ? "present" : "absent"}; the report shows ${x.sap === "P" ? "present" : "absent"}`).join("\n")}\n\n${me().name}\n${me().roll}, SAP ID ${me().sap}`, "Message copied."),
+  settle: (k, btn) => { S.marks[k] = btn.dataset.n; save("marks"); render(); },
+  clash: () => copy(`Dear Sir/Madam,\n\nMy attendance in the SAP report doesn't match the classes below. Could you please check them?\n\n${getPlan().list.filter(x => x.conflict).map(x => `- ${course(x.course).name}, ${short(x.date)}, ${t12(x.start)}: ${x.mark === "X" ? "this class wasn't held" : x.mark === "P" ? "I was present" : "I was absent"}; the report shows ${x.sap === "P" ? "present" : "absent"}`).join("\n")}\n\n${me().name}\n${me().roll}, SAP ID ${me().sap}`, "Message copied."),
   icsSave: () => download("classes.ics", P.ics(getPlan().list.filter(x => x.date >= today()), B().courses, me()), "text/calendar"),
   shareSave: () => download(`${B().term.name} batch pack.json`, JSON.stringify({ ...B(), v: 1, kind: "batch" })),
   backup: () => download(`College dashboard ${today()}.json`, JSON.stringify({ v: 1, kind: "pack", batch: S.batch, me: S.me, state: { marks: S.marks, extras: S.extras, tasks: S.tasks, got: S.got, sap: S.sap, feed: S.feed, hide: S.hide, bin: S.bin, pins: S.pins, look: look.v } })),
