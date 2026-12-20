@@ -32,7 +32,8 @@ const mailFiles = () => {
 const linkList = () => mailFiles().filter(f => f.link).map(f => { const key = P.linkKey(f), pin = S.pins[key], c = B().courses.find(x => x.id === pin?.c) || findCourse(B().courses, f.course); return { ...f, key, pin, c: c?.id || "", ...(c ? P.linkReads(c, f, pin) : { sessions: [], reads: [] }) }; });
 const direct = l => !/^https:\/\/outlook\./i.test(l.link); // opens the file's page, not the mail
 // Once you have the file itself, it takes the link's place. Remove the file and the link is back.
-const beaten = l => l.book ? docs.some(d => d.book && d.course === l.c) : !!l.reads.length && l.reads.every(r => docs.some(d => d.course === l.c && d.reads.some(x => x.t === r.t)));
+// A link you add while the file is already there ("keep") stays beside it.
+const beaten = l => l.pin?.keep ? false : l.book ? docs.some(d => d.book && d.course === l.c) : !!l.reads.length && l.reads.every(r => docs.some(d => d.course === l.c && d.reads.some(x => x.t === r.t)));
 // The links to show under a subject: the ones you placed, and direct ones you haven't removed or already have as a file.
 const linksOf = cid => { const have = new Set(docs.map(d => norm(docName(d.p)))); return linkList().filter(l => l.c === cid && !beaten(l) && (l.pin || direct(l) && !S.hide.includes("file " + l.link + l.name) && !have.has(norm(docName(l.name))))); };
 const feedItems = () => (S.feed?.items || []).filter(i => !S.hide.includes(i.key));
@@ -63,6 +64,7 @@ function dated() {
 const ticketSvg = (mood = "idle", box = true) => `<svg viewBox="0 0 64 64" aria-hidden="true">${box ? '<rect width="64" height="64" rx="15"/>' : ""}<g transform="rotate(-8 32 32)"><path fill="#ffd65c" d="M13 17h38a4 4 0 0 1 4 4v6a5 5 0 0 0 0 10v6a4 4 0 0 1-4 4H13a4 4 0 0 1-4-4v-6a5 5 0 0 0 0-10v-6a4 4 0 0 1 4-4z"/><path d="M42 19v26" stroke="#000" stroke-width="2" stroke-dasharray="3 3"/>${[19.5, 31.5].map(x => `<g transform="translate(${x} 31)">${mood === "happy" ? '<path d="M-5 2Q0-6 5 2" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round"/>' : '<rect x="-3" y="-7" width="6" height="14" rx="3"/>'}</g>`).join("")}</g></svg>`;
 const I = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const ICON = {
+  edit: I('<path d="M4 20l1-4.500L16.500 4 20 7.500 8.500 19z"/><path d="M14 6.500l3.500 3.500"/>'),
   today: I('<path d="M4 7h16v3.5a1.5 1.5 0 0 0 0 3V17H4v-3.5a1.5 1.5 0 0 0 0-3z"/><path d="M14.5 7v10" stroke-dasharray="2 2"/>'), week: I('<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/>'),
   people: I('<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-4 2.5-6 6-6s6 2 6 6M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5c2 .8 3 2.700 3 5.500"/>'), files: I('<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   attendance: I('<circle cx="12" cy="12" r="9"/><path d="M8 12.500l3 3 5-6"/>'), setup: I('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'), find: I('<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/>'),
@@ -137,13 +139,15 @@ async function openDoc(p) {
   }
   toast("Connect your college folder in Settings to open files.");
 }
-const linkChip = l => `<span class="lk"><a href="${esc(l.link)}" target="_blank" rel="noopener">${esc(l.name)} <small>${direct(l) ? "link" : "mail"}</small></a><button data-do="setLink" data-a="${esc(l.key)}" aria-label="Choose what ${esc(l.name)} is for" title="Choose its reading">${ICON.links}</button></span>`;
+const linkGo = l => `<a href="${esc(l.link)}" target="_blank" rel="noopener">${esc(l.name)} <small>${direct(l) ? "link" : "mail"}</small></a>`;
+const linkChip = l => `<span class="lk">${linkGo(l)}<button data-do="setLink" data-a="${esc(l.key)}" aria-label="Edit ${esc(l.name)}" title="Edit">${ICON.edit}</button></span>`;
+const fileChip = d => `<span class="lk">${docBtn(d).replace("<button", '<button class="go"')}<button data-do="setRead" data-a="${esc(d.p)}" aria-label="Edit ${esc(docName(d.p))}" title="Edit">${ICON.edit}</button></span>`;
 const docBtn = d => `<button data-do="doc" data-a="${esc(d.p)}">${esc(docName(d.p).replace(/^session\s*\d+\s*[-:_]*\s*/i, ""))} <small>${esc(ext(d.p))}</small></button>`;
 
 /* ---------- today ---------- */
 const days = () => { const o = []; for (let d = B().term.start; d <= B().term.end; d = P.addDays(d, 1)) o.push(d); return o; };
 function ticket(x, i) {
-  const c = course(x.course), ses = c.sessions.find(s => s[0] === x.n), was = held(x), list = getPlan().list.filter(y => y.course === x.course && y.n), files = [...docsFor(x.course, x.n).map(docBtn), ...linksOf(x.course).filter(l => l.sessions.includes(x.n)).map(linkChip)];
+  const c = course(x.course), ses = c.sessions.find(s => s[0] === x.n), was = held(x), list = getPlan().list.filter(y => y.course === x.course && y.n), files = [...docsFor(x.course, x.n).map(docBtn), ...linksOf(x.course).filter(l => l.sessions.includes(x.n)).map(l => `<span class="lk">${linkGo(l)}</span>`)];
   const total = Math.max(c.sessions.length, list.length, 1), st = x.status === "P" ? "P" : x.status === "A" ? "A" : x.status === "X" ? "X" : "";
   return `<article class="ticket ${st}" data-key="${esc(x.key)}" style="--p:${paper(x.course)};--i:${i}">
   <div class="face"><div class="time">${t12s(x.start)}<small>${x.end > x.start ? "to " + t12(x.end) : ""}</small></div>
@@ -389,7 +393,7 @@ function addLink(a) {
 }
 // Saves and shows the result where you were: the subject's sheet if one was open, or the Files list.
 async function pinLink(key, v) {
-  const was = $("#sheet").open; if (v) S.pins[key] = { ...S.pins[key], ...v }; else delete S.pins[key]; await save("pins"); render(); if (was) v ? courseSheet(v.c, +v.n || undefined) : $("#sheet").close(); toast(v ? "Saved." : "Removed.");
+  const was = $("#sheet").open; if (v) v.keep = docs.some(d => d.course === v.c && (v.n === "book" ? d.book : d.reads.some(x => x.t === v.t))); if (v) S.pins[key] = { ...S.pins[key], ...v }; else delete S.pins[key]; await save("pins"); render(); if (was) v ? courseSheet(v.c, +v.n || undefined) : $("#sheet").close(); toast(v ? "Saved." : "Removed.");
 }
 const unwrap = u => { try { const x = new URL(u.trim()); return /\.safelinks\.protection\.outlook\.com$/i.test(x.hostname) && x.searchParams.get("url") || x.href; } catch { return ""; } }; // Outlook wraps links it copies
 function fileRows() {
@@ -504,7 +508,7 @@ function morph(from, fn) {
   document.startViewTransition(() => { from.style.viewTransitionName = ""; fn(); d.style.viewTransitionName = "pick"; }).finished.catch(() => { }).finally(() => { d.style.viewTransitionName = ""; });
 }
 function courseSheet(id, n) {
-  const c = course(id), list = getPlan().list.filter(x => x.course === id), s = mine().includes(c) ? statsOf(c) : null, fac = [...new Set(list.map(x => x.faculty).filter(Boolean))].join(", "), ls = linksOf(id), loose = [...docs.filter(d => d.course === id && !d.sessions.length).map(docBtn), ...ls.filter(l => !l.sessions.length).map(linkChip)], total = c.evaluation.reduce((a, [, w]) => a + w, 0);
+  const c = course(id), list = getPlan().list.filter(x => x.course === id), s = mine().includes(c) ? statsOf(c) : null, fac = [...new Set(list.map(x => x.faculty).filter(Boolean))].join(", "), ls = linksOf(id), loose = [...docs.filter(d => d.course === id && !d.sessions.length).map(fileChip), ...ls.filter(l => !l.sessions.length).map(linkChip)], total = c.evaluation.reduce((a, [, w]) => a + w, 0);
   const d = sheet(c.name, [fac, c.credits && pl(c.credits, "credit")].filter(Boolean).join(", "), `${c.book ? `<p class="soft">${esc(c.book)}</p>` : ""}
   ${c.evaluation.length ? `<div><h3>How it's graded, out of ${total}</h3><ul class="evalbar">${c.evaluation.map(([k, w]) => `<li style="--w:${w / total * 100}"><i>${w}</i>${esc(k)}</li>`).join("")}</ul><button class="btn" data-do="tool" data-a="marks" data-n="${esc(id)}">Work out marks needed</button></div>` : ""}
   ${c.project || c.book ? `<div class="row">${c.book ? '<button class="btn" data-do="jump" data-a="cBook">Textbook readings</button>' : ""}${c.project ? '<button class="btn" data-do="jump" data-a="cProj">Project</button>' : ""}</div>` : ""}
@@ -517,12 +521,12 @@ const addBtn = (c, n, t) => `<button class="add" data-do="addFiles" data-a="${es
 const linkBtn = (c, n, t) => `<button class="add" data-do="addLink" data-a="${esc(JSON.stringify({ c: c.id, n, t }))}" aria-label="Add a link for ${esc(t)}">Add link</button>`;
 function readRows(c, k, f, ls) {
   const rs = P.readings(c).filter(r => r.n === k), book = docs.find(d => d.book && d.course === c.id), used = new Set(); ls = ls.filter(l => l.sessions.includes(k));
-  const rows = rs.map(r => { const fs = r.book ? book ? [book] : [] : f.filter(d => d.reads.some(x => x.t === r.t)); const us = r.book ? [] : ls.filter(l => l.reads.some(x => x.t === r.t)); [...fs, ...us].forEach(d => used.add(d)); if (fs.length) us.length = 0; return `<div class="rd"><small>${esc(r.t)}</small><div class="reads">${fs.map(docBtn).join("")}${us.map(linkChip).join("")}${fs.length || r.book ? "" : addBtn(c, r.n, r.t) + (us.length ? "" : linkBtn(c, r.n, r.t))}</div></div>`; }).join(""), rest = [...f.filter(d => !used.has(d)).map(docBtn), ...ls.filter(l => !used.has(l)).map(linkChip)];
-  return rows || rest.length ? `<div class="rds">${rows}${rest.length ? `<div class="reads">${rest.join("")}</div>` : ""}</div>` : "";
+  const rows = rs.map(r => { const fs = r.book ? book ? [book] : [] : f.filter(d => d.reads.some(x => x.t === r.t)); const us = r.book ? [] : ls.filter(l => l.reads.some(x => x.t === r.t)); [...fs, ...us].forEach(d => used.add(d)); const show = fs.length ? us.filter(l => l.pin?.keep) : us, add = addBtn(c, r.n, r.t) + linkBtn(c, r.n, r.t); return `<div class="rd"><small>${esc(r.t)}</small><div class="reads">${fs.map(fileChip).join("")}${show.map(linkChip).join("")}${r.book ? "" : fs.length || show.length ? `<details class="more"><summary aria-label="Add another file or link for ${esc(r.t)}" title="Add another">+</summary>${add}</details>` : add}</div></div>`; }).join(""), rest = [...f.filter(d => !used.has(d)).map(fileChip), ...ls.filter(l => !used.has(l)).map(linkChip)];
+  return rows || rest.length ? `<div class="rds">${rows}${rest.length ? `<div class="rd"><small>${rows ? "Not matched to a reading yet" : "For this session"}</small><div class="reads">${rest.join("")}</div></div>` : ""}</div>` : "";
 }
 function bookPart(c) {
   if (!c.book) return ""; const rs = P.readings(c).filter(r => r.book), ds = docs.filter(d => d.book && d.course === c.id), cut = t => t.replace(/^(pre-reading: )?\S+ /i, (_, p) => p ? "Pre-reading: " : "");
-  return `<section id="cBook"><h3>Textbook readings</h3><p class="soft">${esc(c.book)}</p>${ds.length ? `<div class="reads">${ds.map(docBtn).join("")}</div>` : addBtn(c, "book", "the textbook").replace("Add file", "Add the textbook")}<ul class="pages">${rs.map(r => `<li><b>${r.n}</b><span>${esc(cut(r.t))}<small>${esc(c.sessions.find(s => s[0] === r.n)[1])}</small></span></li>`).join("")}</ul></section>`;
+  return `<section id="cBook"><h3>Textbook readings</h3><p class="soft">${esc(c.book)}</p>${ds.length ? `<div class="reads">${ds.map(fileChip).join("")}</div>` : addBtn(c, "book", "the textbook").replace("Add file", "Add the textbook")}<ul class="pages">${rs.map(r => `<li><b>${r.n}</b><span>${esc(cut(r.t))}<small>${esc(c.sessions.find(s => s[0] === r.n)[1])}</small></span></li>`).join("")}</ul></section>`;
 }
 function projectPart(c, list) {
   if (!c.project) return ""; const due = (c.due || []).map(d => [d, list.find(y => y.n === d.session)]);
@@ -592,7 +596,7 @@ const subOf = (a, typed) => { if (a.pin || a.n !== "") return ""; if (a.k !== "+
 const pinTo = (name, a) => { const k = P.pinKey(name); a.n === "auto" ? delete S.pins[k] : S.pins[k] = { c: a.c, n: a.n, t: a.t }; };
 async function upload() {
   const a = adding, c = course(a.c); if (!a.c) return toast("Choose a subject.");
-  if (a.pin) { pinTo(a.pin, a); save("pins"); useDocs(S.me.docs); $("#sheet").close(); render(); return toast("Saved."); }
+  if (a.pin) { pinTo(a.pin, a); save("pins"); useDocs(S.me.docs); $("#sheet").close(); render(); if (a.back && a.c !== "-") courseSheet(a.c, +a.n || undefined); return toast("Saved."); }
   const ok = a.files.filter(f => f.size && f.size <= MAXUP && !/\.json$/i.test(f.name)), top = folderOf(c), sub = subOf(a, $("#sheet form").kn.value), dir = sub ? `${top}/${sub}` : top; if (a.n === "" && (!a.k || a.k === "+" && !sub)) return toast("Choose a folder, or type a name for a new one."); if (!ok.length) return toast(a.files.length ? "None of these can be uploaded." : "Choose a file first."); $("#sheet").close(); go("files"); let had = 0, where = "";
   for (const f of ok) {
     let name = fileName(f.name); const at = n => `${dir}/${n}`.toLowerCase(), taken = n => docs.find(d => d.p.toLowerCase() === at(n)) || S.ups.concat(sending).find(u => u.path.toLowerCase() === at(n) && u.st !== "done"), low = `/${name}`.toLowerCase(), was = [...docs, ...S.ups, ...sending].find(d => { const p = (d.p || d.path).toLowerCase(); return d.st !== "failed" && !d.err && p.startsWith(top.toLowerCase() + "/") && p.endsWith(low) && +(d.s ?? d.size) === f.size && (d.p || d.st !== "done" && d.st !== "new"); });
@@ -727,7 +731,7 @@ const DO = {
   mark: (a, b) => mark(b, a), doc: a => openDoc(a), find, close: () => $("#sheet").close(), tool: (a, b) => TOOL[a](b.dataset.n), claude: () => TOOL.claude(),
   step: a => step(+a), finish, next: () => { if ($$("#view input[type=url]").some(i => !i.reportValidity())) return; S.step < 4 ? step(S.step + 1) : finish(); }, iAm: a => { S.me.who = a; save("me"); scrollTo(0, 0); render(); $("#view h1").focus({ preventScroll: true }); }, notMe: () => { delete S.me.who; save("me"); render(); $("#whoq")?.focus(); },
   course: (a, b) => morph(b.closest(".ticket,.mini"), () => courseSheet(a, b.dataset.n)), person: a => personSheet(a), sharePerson: a => sharePeople([a]), pickOn: () => { picking = true; drawPicks(); }, pickEnd: endPick, pickCopy: () => copy(cards([...picked]), copied(picked.size)), pickShare: () => sharePeople([...picked]), copy: a => copy(a, a.includes("@") ? `${pl(a.split("; ").length, "address", "addresses")} copied.` : "Copied."),
-  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => addFiles({ pin: a }), setLink, addLink: a => addLink(JSON.parse(a)), useLink: (a, b) => pinLink(a, JSON.parse(b.dataset.to)),
+  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => addFiles({ pin: a, back: $("#sheet").open }), setLink, addLink: a => addLink(JSON.parse(a)), useLink: (a, b) => pinLink(a, JSON.parse(b.dataset.to)),
   linkOff: a => { if (S.pins[a]?.u && !confirm(`Remove the link “${S.pins[a].nm}”? You added it yourself, so it goes for good.`)) return; pinLink(a); }, jump: a => $("#" + a).scrollIntoView({ behavior: look.calm() ? "instant" : "smooth" }),
   ups: () => { sheet("Updates", "", '<div id="ups"></div>'); drawUps(); }, upClear,
   back: a => { if (a === "ups") { S.me.cleared = (S.me.cleared || []).filter(k => !unclear.includes(k)); save("me"); toastEl.hidden = true; return $("#ups") && $("#sheet").open ? drawUps() : drawBell(); } const b = binned().find(x => x.id === a), open = $("#sheetTitle")?.textContent === "Bin" && $("#sheet").open; if (b) putBack(b); if (open) TOOL.bin(); },
