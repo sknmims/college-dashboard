@@ -23,7 +23,18 @@ let plan = null, view = "today", sel = today(), week0 = null, weekOf = "me", doc
 const B = () => S.batch, byId = id => id && (B()?.people.find(p => uid(p) === id) || B()?.people.find(p => p.sap === id || p.email === id) || (x => x.length === 1 ? x[0] : null)(B()?.people.filter(p => norm(p.name) === id.split("|")[0]) || [])) || null, me = () => byId(S.me.who);
 const course = id => B().courses.find(c => c.id === id) || { id, name: id, short: id, sessions: [], evaluation: [] };
 const paper = id => PAPERS[Math.max(0, B().courses.findIndex(c => c.id === id)) % PAPERS.length];
-const mailFiles = () => { const fs = S.feed?.files || [], had = new Set(fs.map(f => f.link)); return [...fs, ...S.links.filter(l => !had.has(l.url)).map(l => ({ name: l.name, course: l.course, link: l.url, at: l.at, from: "" }))]; };
+const HTTPS = /^https:\/\/[^\s"'<>]+$/;
+const mailFiles = () => {
+  const fs = S.feed?.files || [], had = new Set(fs.map(f => f.link)), out = [...fs, ...S.links.filter(l => !had.has(l.url)).map(l => ({ name: l.name, course: l.course, link: l.url, at: l.at, from: "" }))]; for (const f of out) had.add(f.link);
+  return [...out, ...Object.values(S.pins).filter(p => p?.u && HTTPS.test(p.u) && !had.has(p.u)).map(p => ({ name: String(p.nm || p.u), course: "", link: p.u, at: p.at || "", from: "Added by you", own: true }))];
+};
+// Every link with its subject and reading. What you set yourself wins over the name.
+const linkList = () => mailFiles().filter(f => f.link).map(f => { const key = P.linkKey(f), pin = S.pins[key], c = B().courses.find(x => x.id === pin?.c) || findCourse(B().courses, f.course); return { ...f, key, pin, c: c?.id || "", ...(c ? P.linkReads(c, f, pin) : { sessions: [], reads: [] }) }; });
+const direct = l => !/^https:\/\/outlook\./i.test(l.link); // opens the file's page, not the mail
+// Once you have the file itself, it takes the link's place. Remove the file and the link is back.
+const beaten = l => l.book ? docs.some(d => d.book && d.course === l.c) : !!l.reads.length && l.reads.every(r => docs.some(d => d.course === l.c && d.reads.some(x => x.t === r.t)));
+// The links to show under a subject: the ones you placed, and direct ones you haven't removed or already have as a file.
+const linksOf = cid => { const have = new Set(docs.map(d => norm(docName(d.p)))); return linkList().filter(l => l.c === cid && !beaten(l) && (l.pin || direct(l) && !S.hide.includes("file " + l.link + l.name) && !have.has(norm(docName(l.name))))); };
 const feedItems = () => (S.feed?.items || []).filter(i => !S.hide.includes(i.key));
 function getPlan() {
   if (plan) return plan;
@@ -126,18 +137,19 @@ async function openDoc(p) {
   }
   toast("Connect your college folder in Settings to open files.");
 }
+const linkChip = l => `<span class="lk"><a href="${esc(l.link)}" target="_blank" rel="noopener">${esc(l.name)} <small>${direct(l) ? "link" : "mail"}</small></a><button data-do="setLink" data-a="${esc(l.key)}" aria-label="Choose what ${esc(l.name)} is for" title="Choose its reading">${ICON.links}</button></span>`;
 const docBtn = d => `<button data-do="doc" data-a="${esc(d.p)}">${esc(docName(d.p).replace(/^session\s*\d+\s*[-:_]*\s*/i, ""))} <small>${esc(ext(d.p))}</small></button>`;
 
 /* ---------- today ---------- */
 const days = () => { const o = []; for (let d = B().term.start; d <= B().term.end; d = P.addDays(d, 1)) o.push(d); return o; };
 function ticket(x, i) {
-  const c = course(x.course), ses = c.sessions.find(s => s[0] === x.n), was = held(x), list = getPlan().list.filter(y => y.course === x.course && y.n), files = docsFor(x.course, x.n);
+  const c = course(x.course), ses = c.sessions.find(s => s[0] === x.n), was = held(x), list = getPlan().list.filter(y => y.course === x.course && y.n), files = [...docsFor(x.course, x.n).map(docBtn), ...linksOf(x.course).filter(l => l.sessions.includes(x.n)).map(linkChip)];
   const total = Math.max(c.sessions.length, list.length, 1), st = x.status === "P" ? "P" : x.status === "A" ? "A" : x.status === "X" ? "X" : "";
   return `<article class="ticket ${st}" data-key="${esc(x.key)}" style="--p:${paper(x.course)};--i:${i}">
   <div class="face"><div class="time">${t12s(x.start)}<small>${x.end > x.start ? "to " + t12(x.end) : ""}</small></div>
     <div>${x.mail ? '<span class="flag">Added from mail</span>' : x.extra ? '<span class="flag">Extra class</span>' : x.status === "X" && !S.marks[x.key] ? '<span class="flag">Called off by mail</span>' : ""}<h3><button data-do="course" data-a="${esc(x.course)}" data-n="${x.n || ""}">${esc(c.name)}</button></h3>
     ${ses ? `<p class="topic">${esc(ses[1])}</p>` : ""}<p>${esc([x.room && "Room " + x.room, x.faculty].filter(Boolean).join(", "))}</p></div>
-    ${ses?.[2] || files.length ? `<div class="reads">${ses?.[2] ? `<p>Read: ${esc(ses[2])}</p>` : ""}${files.map(docBtn).join("")}</div>` : ""}
+    ${ses?.[2] || files.length ? `<div class="reads">${ses?.[2] ? `<p>Read: ${esc(ses[2])}</p>` : ""}${files.join("")}</div>` : ""}
     <ol class="stages" aria-label="Session ${x.n || "not counted"} of ${total}">${Array.from({ length: total }, (_, k) => { const y = list[k], s = y && held(y) ? y.status : ""; return `<li class="${s === "P" ? "p" : s === "A" ? "a" : ""}${x.n === k + 1 ? " cur" : ""}" aria-hidden="true">${k + 1}</li>`; }).join("")}</ol></div>
   <div class="stub">${was ? `<button class="punch" data-do="mark" data-a="P" aria-pressed="${st === "P"}" aria-label="I attended ${esc(c.name)}">Punch</button>
     ${x.sap && x.sap !== "NU" ? `<small>${x.conflict ? "SAP disagrees" : "Marked in SAP"}</small>` : `<div class="alt"><button data-do="mark" data-a="A" aria-pressed="${st === "A"}">Missed</button><button data-do="mark" data-a="X" aria-pressed="${st === "X"}">Not held</button></div>`}`
@@ -351,13 +363,41 @@ function personSheet(id) {
 }
 
 /* ---------- files ---------- */
-const ff = { q: "", c: "" };
+const ff = { q: "", c: "", open: "" };
+// Tap a link and it opens up below: go to it, or say which reading it's for.
+function mailRow(f, l) {
+  const face = `<span class="r">${esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([(l?.c ? course(l.c) : findCourse(B().courses, f.course))?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small>${l?.reads[0] ? `<small>For: ${esc(l.reads[0].t)}${beaten(l) ? ". You have the file, so College shows that instead." : ""}</small>` : ""}</span>`;
+  return `<li class="fromMail">${l ? `<details name="lk" data-k="${esc(l.key)}" ${ff.open === l.key ? "open" : ""}><summary class="doc">${face}</summary>${linkForm(l)}</details>` : `<div class="doc">${face}</div>`}<button class="x" data-do="${f.own ? "linkOff" : "drop"}" data-a="${esc(f.own ? l.key : "file:file " + f.link + f.name)}" aria-label="Remove ${esc(f.name)} from this list" title="Remove from this list">×</button></li>`;
+}
+const readOpt = (v, t, on) => `<option value="${esc(JSON.stringify(v))}" ${on ? "selected" : ""}>${esc(t)}</option>`;
+const readOpts = (c, n = "", t = "") => `${c.book ? readOpt(["book", ""], "The textbook: " + c.book, n === "book") : ""}${c.sessions.map(([k, topic]) => { const xs = P.readings(c).filter(r => r.n === k && !r.book); return xs.length ? `<optgroup label="${esc(`Session ${k}: ${topic}`)}">${xs.map(r => readOpt([k, r.t], r.t, k === n && r.t === t)).join("")}</optgroup>` : ""; }).join("")}`;
+const linkReadings = (c, n, t) => readOpt(["", ""], "Not one of the listed readings") + (c ? readOpts(course(c), n, t) : "");
+const subjects = () => mine().length ? mine() : B().courses;
+function linkForm(l) {
+  const r = l.reads[0];
+  return `<form class="lkf" data-form="lk" data-k="${esc(l.key)}"><a class="btn main" href="${esc(l.link)}" target="_blank" rel="noopener">${direct(l) ? "Open link" : "Open the mail"}</a>
+  <label class="field">Subject<select name="c" data-change="lkC" required><option value="">Choose a subject</option>${[...new Set([...subjects(), ...B().courses.filter(c => c.id === l.c)])].map(c => `<option value="${esc(c.id)}" ${c.id === l.c ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
+  <label class="field">Reading<select name="r">${linkReadings(l.c, l.book ? "book" : r?.n, r?.t)}</select></label>
+  <div class="row"><button class="btn">Save</button>${l.pin ? `<button type="button" class="btn" data-do="linkOff" data-a="${esc(l.key)}">${l.own ? "Remove this link" : "Undo my choice"}</button>` : ""}</div></form>`;
+}
+const setLink = k => { const l = linkList().find(x => x.key === k); if (l) sheet("What is this link for?", l.name, linkForm(l)); };
+// "a" is the reading: { c, n, t }
+function addLink(a) {
+  const c = course(a.c), ls = linkList().filter(l => l.c === a.c && direct(l) && !S.hide.includes("file " + l.link + l.name)).sort((x, y) => y.sessions.includes(a.n) - x.sessions.includes(a.n) || (y.at || "").localeCompare(x.at || "")), j = esc(JSON.stringify(a));
+  sheet("Add a link", a.t, `${ls.length ? `<h3>${esc(c.short || c.name)} links you already have</h3><ul class="list" style="background:var(--well)">${ls.map(l => `<li class="doc lkp"><span><b>${esc(l.name)}</b><small>${esc([l.from, l.at && short(l.at.slice(0, 10)), l.reads[0] ? "now for: " + l.reads[0].t : l.sessions.length ? "session " + l.sessions.join(", ") : ""].filter(Boolean).join(", "))}</small></span><a class="btn" href="${esc(l.link)}" target="_blank" rel="noopener" aria-label="Open ${esc(l.name)}">Open</a><button class="btn main" data-do="useLink" data-a="${esc(l.key)}" data-to="${j}" aria-label="Use ${esc(l.name)}">Use this</button></li>`).join("")}</ul>` : '<p class="soft">No links for this subject have come in your mail yet.</p>'}
+  <h3>Paste a link</h3><form class="upf" data-form="newLink" data-to="${j}"><label class="field">Address<input name="u" type="url" required pattern="https://.+" title="An address that starts with https://" placeholder="https://" autocomplete="off"></label><label class="field">Name, if you want one<input name="nm" maxlength="120" autocomplete="off"></label><button class="btn main">Save link</button></form>`);
+}
+// Saves and shows the result where you were: the subject's sheet if one was open, or the Files list.
+async function pinLink(key, v) {
+  const was = $("#sheet").open; if (v) S.pins[key] = { ...S.pins[key], ...v }; else delete S.pins[key]; await save("pins"); render(); if (was) v ? courseSheet(v.c, +v.n || undefined) : $("#sheet").close(); toast(v ? "Saved." : "Removed.");
+}
+const unwrap = u => { try { const x = new URL(u.trim()); return /\.safelinks\.protection\.outlook\.com$/i.test(x.hostname) && x.searchParams.get("url") || x.href; } catch { return ""; } }; // Outlook wraps links it copies
 function fileRows() {
   const q = norm(ff.q), hit = s => !q || q.split(" ").every(w => norm(s).includes(w)), have = new Set(docs.map(d => norm(docName(d.p))));
-  const mail = mailFiles().filter(f => !have.has(norm(docName(f.name))) && !S.hide.includes("file " + f.link + f.name) && hit(f.name + f.course) && (!ff.c || findCourse(B().courses, f.course)?.id === ff.c));
+  const links = new Map(linkList().map(l => [l.key, l])), of = f => links.get(P.linkKey(f)), mail = mailFiles().filter(f => !have.has(norm(docName(f.name))) && !S.hide.includes("file " + f.link + f.name) && hit([f.name, f.course, of(f) && course(of(f).c).name].join(" ")) && (!ff.c || (of(f)?.c || findCourse(B().courses, f.course)?.id) === ff.c)).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
   const way = S.ups.filter(u => u.st !== "done").concat(sending.filter(s => !S.ups.some(u => u.id === s.id)));
   const groups = [...mine(), ...B().courses.filter(c => !mine().includes(c)), { id: "", name: "Everything else" }].map(c => [c, docs.filter(d => d.course === c.id && (!ff.c || ff.c === c.id) && hit(d.p + " " + c.name)).sort((a, b) => (a.sessions[0] || 0) - (b.sessions[0] || 0) || a.p.localeCompare(b.p))]).filter(([, d]) => d.length);
-  $("#flist").innerHTML = (way.length ? `<section class="group"><h2>On the way to OneDrive</h2><ul class="list">${way.map(upRow).join("")}</ul></section>` : "") + (mail.length ? `<section class="group"><h2>${access === "granted" || fromPC() ? "In your mail, not in your folder yet" : "Files in your mail"}</h2>${access === "granted" || fromPC() ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 40).map(f => `<li class="fromMail"><a class="doc" ${f.link ? `href="${esc(f.link)}" target="_blank" rel="noopener"` : ""}><span class="r">${esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([findCourse(B().courses, f.course)?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small></span></a><button class="x" data-do="drop" data-a="${esc("file:file " + f.link + f.name)}" aria-label="Remove ${esc(f.name)} from this list" title="Remove from this list">×</button></li>`).join("")}</ul></section>` : "")
+  $("#flist").innerHTML = (way.length ? `<section class="group"><h2>On the way to OneDrive</h2><ul class="list">${way.map(upRow).join("")}</ul></section>` : "") + (mail.length ? `<section class="group"><h2>${access === "granted" || fromPC() ? "In your mail, not in your folder yet" : "Files in your mail"}</h2>${access === "granted" || fromPC() ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 100).map(f => mailRow(f, of(f))).join("")}</ul></section>` : "")
     + groups.map(([c, ds]) => `<section class="group"><h2>${c.id ? `<span class="paper" style="--p:${paper(c.id)}"></span>` : ""}${esc(c.name)}</h2><ul class="list">${ds.map(d => `<li class="fromMail"><button class="doc" data-do="doc" data-a="${esc(d.p)}"><span class="r">${d.sessions.length ? d.sessions[0] + (d.sessions.length > 1 ? "-" + d.sessions.at(-1) : "") : ""}</span><span><b>${esc(docName(d.p))}</b><small>${esc([d.book ? "Textbook" : d.sessions.length ? "Session " + d.sessions.join(", ") : "", ext(d.p), d.p.split("/").slice(0, -1).join(", ")].filter(Boolean).join(", "))}</small>${d.reads[0] ? `<small>For: ${esc(d.reads[0].t)}</small>` : ""}</span></button><button class="x" data-do="setRead" data-a="${esc(d.p)}" aria-label="Choose the reading for ${esc(docName(d.p))}" title="Choose its reading">${ICON.links}</button></li>`).join("")}</ul></section>`).join("") || `<p class="soft" style="margin-top:20px">${docs.length ? "No file matches that." : "Connect your college folder in Settings and its files show up here, sorted by course and session."}</p>`;
 }
 function filesView() {
@@ -464,20 +504,21 @@ function morph(from, fn) {
   document.startViewTransition(() => { from.style.viewTransitionName = ""; fn(); d.style.viewTransitionName = "pick"; }).finished.catch(() => { }).finally(() => { d.style.viewTransitionName = ""; });
 }
 function courseSheet(id, n) {
-  const c = course(id), list = getPlan().list.filter(x => x.course === id), s = mine().includes(c) ? statsOf(c) : null, fac = [...new Set(list.map(x => x.faculty).filter(Boolean))].join(", "), loose = docs.filter(d => d.course === id && !d.sessions.length), total = c.evaluation.reduce((a, [, w]) => a + w, 0);
+  const c = course(id), list = getPlan().list.filter(x => x.course === id), s = mine().includes(c) ? statsOf(c) : null, fac = [...new Set(list.map(x => x.faculty).filter(Boolean))].join(", "), ls = linksOf(id), loose = [...docs.filter(d => d.course === id && !d.sessions.length).map(docBtn), ...ls.filter(l => !l.sessions.length).map(linkChip)], total = c.evaluation.reduce((a, [, w]) => a + w, 0);
   const d = sheet(c.name, [fac, c.credits && pl(c.credits, "credit")].filter(Boolean).join(", "), `${c.book ? `<p class="soft">${esc(c.book)}</p>` : ""}
   ${c.evaluation.length ? `<div><h3>How it's graded, out of ${total}</h3><ul class="evalbar">${c.evaluation.map(([k, w]) => `<li style="--w:${w / total * 100}"><i>${w}</i>${esc(k)}</li>`).join("")}</ul><button class="btn" data-do="tool" data-a="marks" data-n="${esc(id)}">Work out marks needed</button></div>` : ""}
   ${c.project || c.book ? `<div class="row">${c.book ? '<button class="btn" data-do="jump" data-a="cBook">Textbook readings</button>' : ""}${c.project ? '<button class="btn" data-do="jump" data-a="cProj">Project</button>' : ""}</div>` : ""}
   ${s?.pct != null ? `<p><b>${Math.round(s.pct)}% attendance.</b> ${s.canMiss >= 0 ? `You can miss ${s.canMiss} more.` : "Below the limit."}</p>` : ""}
-  ${loose.length ? `<div class="reads">${loose.map(docBtn).join("")}</div>` : ""}
-  <div>${c.sessions.length ? c.sessions.map(([k, topic, read]) => { const x = list.find(y => y.n === k), f = docsFor(id, k); return `<div class="sess ${+n === k ? "cur" : ""}"><span class="n">${k}</span><div><b>${esc(topic)}</b>${x ? `<br><small>${short(x.date)}, ${t12(x.start)}</small>` : ""}</div>${readRows(c, k, f)}</div>`; }).join("") : '<p class="soft">No session plan loaded for this course.</p>'}</div>${bookPart(c)}${projectPart(c, list)}`, paper(id));
+  ${loose.length ? `<div class="reads">${loose.join("")}</div>` : ""}
+  <div>${c.sessions.length ? c.sessions.map(([k, topic, read]) => { const x = list.find(y => y.n === k), f = docsFor(id, k); return `<div class="sess ${+n === k ? "cur" : ""}"><span class="n">${k}</span><div><b>${esc(topic)}</b>${x ? `<br><small>${short(x.date)}, ${t12(x.start)}</small>` : ""}</div>${readRows(c, k, f, ls)}</div>`; }).join("") : '<p class="soft">No session plan loaded for this course.</p>'}</div>${bookPart(c)}${projectPart(c, list)}`, paper(id));
   const cur = $(".sess.cur", d); if (cur) d.scrollTop = cur.offsetTop - 130;
 }
 const addBtn = (c, n, t) => `<button class="add" data-do="addFiles" data-a="${esc(JSON.stringify({ c: c.id, n, t }))}" aria-label="Add a file for ${esc(t)}">Add file</button>`;
-function readRows(c, k, f) {
-  const rs = P.readings(c).filter(r => r.n === k), book = docs.find(d => d.book && d.course === c.id), used = new Set();
-  const rows = rs.map(r => { const fs = r.book ? book ? [book] : [] : f.filter(d => d.reads.some(x => x.t === r.t)); fs.forEach(d => used.add(d)); return `<div class="rd"><small>${esc(r.t)}</small>${fs.length ? `<div class="reads">${fs.map(docBtn).join("")}</div>` : r.book ? "" : addBtn(c, r.n, r.t)}</div>`; }).join(""), rest = f.filter(d => !used.has(d));
-  return rows || rest.length ? `<div class="rds">${rows}${rest.length ? `<div class="reads">${rest.map(docBtn).join("")}</div>` : ""}</div>` : "";
+const linkBtn = (c, n, t) => `<button class="add" data-do="addLink" data-a="${esc(JSON.stringify({ c: c.id, n, t }))}" aria-label="Add a link for ${esc(t)}">Add link</button>`;
+function readRows(c, k, f, ls) {
+  const rs = P.readings(c).filter(r => r.n === k), book = docs.find(d => d.book && d.course === c.id), used = new Set(); ls = ls.filter(l => l.sessions.includes(k));
+  const rows = rs.map(r => { const fs = r.book ? book ? [book] : [] : f.filter(d => d.reads.some(x => x.t === r.t)); const us = r.book ? [] : ls.filter(l => l.reads.some(x => x.t === r.t)); [...fs, ...us].forEach(d => used.add(d)); if (fs.length) us.length = 0; return `<div class="rd"><small>${esc(r.t)}</small><div class="reads">${fs.map(docBtn).join("")}${us.map(linkChip).join("")}${fs.length || r.book ? "" : addBtn(c, r.n, r.t) + (us.length ? "" : linkBtn(c, r.n, r.t))}</div></div>`; }).join(""), rest = [...f.filter(d => !used.has(d)).map(docBtn), ...ls.filter(l => !used.has(l)).map(linkChip)];
+  return rows || rest.length ? `<div class="rds">${rows}${rest.length ? `<div class="reads">${rest.join("")}</div>` : ""}</div>` : "";
 }
 function bookPart(c) {
   if (!c.book) return ""; const rs = P.readings(c).filter(r => r.book), ds = docs.filter(d => d.book && d.course === c.id), cut = t => t.replace(/^(pre-reading: )?\S+ /i, (_, p) => p ? "Pre-reading: " : "");
@@ -537,8 +578,8 @@ function addFiles(o = {}) {
   <label class="field">Subject<select name="c" required><option value="">Choose a subject</option>${[...new Set([...cs, ...B().courses.filter(c => c.id === a.c)])].map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}<option value="-">General (no subject)</option></select></label>
   <label class="field">Reading<select name="r"></select></label><label class="field">Folder<select name="k"></select></label><label class="field">New folder’s name<input name="kn" maxlength="60" placeholder="PPTs" autocomplete="off"></label><p class="soft" id="upw"></p><button class="btn main">${a.pin ? "Save" : "Upload"}</button></form>`);
   const f = $("#sheet form"), draw = () => {
-    f.c.value = a.c; const c = course(a.c), rs = P.readings(c), opt = (v, t) => `<option value="${esc(JSON.stringify(v))}">${esc(t)}</option>`;
-    f.r.innerHTML = `${opt(["", ""], "Not one of the listed readings")}${a.files.length > 1 || a.pin && S.pins[P.pinKey(a.pin)] ? opt(["auto", ""], a.pin ? "Let College work it out from the name" : "Each file’s own, worked out from its name") : ""}${c.book ? opt(["book", ""], "The textbook: " + c.book) : ""}${c.sessions.map(([n, topic]) => { const xs = rs.filter(r => r.n === n && !r.book); return xs.length ? `<optgroup label="${esc(`Session ${n}: ${topic}`)}">${xs.map(r => opt([n, r.t], r.t)).join("")}</optgroup>` : ""; }).join("")}`;
+    f.c.value = a.c; const c = course(a.c), opt = readOpt;
+    f.r.innerHTML = `${opt(["", ""], "Not one of the listed readings")}${a.files.length > 1 || a.pin && S.pins[P.pinKey(a.pin)] ? opt(["auto", ""], a.pin ? "Let College work it out from the name" : "Each file’s own, worked out from its name") : ""}${readOpts(c)}`;
     f.r.parentNode.hidden = !a.c || a.c === "-"; const ask = f.k.required = !a.pin && !!a.c && a.n === "", dir = a.c ? folderOf(c) : "", subs = ask ? subsOf(dir) : []; f.k.parentNode.hidden = !ask; f.kn.parentNode.hidden = !(f.kn.required = ask && a.k === "+");
     f.k.innerHTML = [["", "Choose a folder"], ...subs.map(s => ["/" + s, s]), ["+", "New folder…"], [".", `No folder, just in “${dir}”`]].map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join(""); f.k.value = a.k; if (f.k.selectedIndex < 0) f.k.value = a.k = "";
     f.r.value = JSON.stringify([a.n, a.n === "book" ? "" : a.t]); if (f.r.selectedIndex < 0) f.r.selectedIndex = 0; const ul = $("#upl"); if (ul) ul.innerHTML = a.files.map(x => `<li>${esc(fileName(x.name))} <small>${x.size >= 1e6 ? (x.size / 1e6).toFixed(1) + " MB" : Math.ceil(x.size / 1e3) + " KB"}${x.size > MAXUP ? ", too big" : !x.size ? ", empty" : ""}</small></li>`).join("");
@@ -686,7 +727,8 @@ const DO = {
   mark: (a, b) => mark(b, a), doc: a => openDoc(a), find, close: () => $("#sheet").close(), tool: (a, b) => TOOL[a](b.dataset.n), claude: () => TOOL.claude(),
   step: a => step(+a), finish, next: () => { if ($$("#view input[type=url]").some(i => !i.reportValidity())) return; S.step < 4 ? step(S.step + 1) : finish(); }, iAm: a => { S.me.who = a; save("me"); scrollTo(0, 0); render(); $("#view h1").focus({ preventScroll: true }); }, notMe: () => { delete S.me.who; save("me"); render(); $("#whoq")?.focus(); },
   course: (a, b) => morph(b.closest(".ticket,.mini"), () => courseSheet(a, b.dataset.n)), person: a => personSheet(a), sharePerson: a => sharePeople([a]), pickOn: () => { picking = true; drawPicks(); }, pickEnd: endPick, pickCopy: () => copy(cards([...picked]), copied(picked.size)), pickShare: () => sharePeople([...picked]), copy: a => copy(a, a.includes("@") ? `${pl(a.split("; ").length, "address", "addresses")} copied.` : "Copied."),
-  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => addFiles({ pin: a }), jump: a => $("#" + a).scrollIntoView({ behavior: look.calm() ? "instant" : "smooth" }),
+  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => addFiles({ pin: a }), setLink, addLink: a => addLink(JSON.parse(a)), useLink: (a, b) => pinLink(a, JSON.parse(b.dataset.to)),
+  linkOff: a => { if (S.pins[a]?.u && !confirm(`Remove the link “${S.pins[a].nm}”? You added it yourself, so it goes for good.`)) return; pinLink(a); }, jump: a => $("#" + a).scrollIntoView({ behavior: look.calm() ? "instant" : "smooth" }),
   ups: () => { sheet("Updates", "", '<div id="ups"></div>'); drawUps(); }, upClear,
   back: a => { if (a === "ups") { S.me.cleared = (S.me.cleared || []).filter(k => !unclear.includes(k)); save("me"); toastEl.hidden = true; return $("#ups") && $("#sheet").open ? drawUps() : drawBell(); } const b = binned().find(x => x.id === a), open = $("#sheetTitle")?.textContent === "Bin" && $("#sheet").open; if (b) putBack(b); if (open) TOOL.bin(); },
   purge: a => { const L = binned().filter(b => a === "all" || b.id === a); if (!L.length || !confirm(a === "all" ? `Remove ${pl(L.length, "item")} for good? You can't get them back.` : "Remove this for good? You can't get it back.")) return; for (const b of L) { outOfBin(b); if (b.v) S.hide.push("gone " + b.v); } save("bin", "hide"); render(); TOOL.bin(); },
@@ -713,6 +755,8 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-do]"
 document.addEventListener("submit", e => {
   const k = e.target.dataset.form; if (!k) return; e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
   if (k === "up") return void upload();
+  if (k === "lk") { const [n, t] = JSON.parse(f.r); return void pinLink(e.target.dataset.k, { c: f.c, n, t }); }
+  if (k === "newLink") { const a = JSON.parse(e.target.dataset.to), u = unwrap(f.u); if (!HTTPS.test(u)) return toast("That address should start with https://"); const key = P.linkKey({ link: u, name: a.t }), had = linkList().some(l => l.key === key && !l.own); return void pinLink(key, { ...a, ...(had ? {} : { u, nm: f.nm.trim() || a.t, at: new Date().toISOString() }) }); }
   if (k === "task") { S.tasks.push({ title: f.title.trim(), date: f.date }); save("tasks"); drawNext(); drawDay(); }
   if (k === "extra") { if (f.end <= f.start) return toast("The class has to end after it starts."); S.extras.push({ ...f, faculty: P.week(B(), me()).find(c => c.course === f.course)?.faculty || "" }); save("extras"); $("#sheet").close(); sel = tapeDay(f.date); render(); toast("Class added."); }
   if (k === "link") { if (!/^https?:\/\//.test(f.u)) return toast("Links start with https://"); (S.me.links ||= []).push(f); save("me"); TOOL.links(); }
@@ -724,10 +768,11 @@ document.addEventListener("change", e => {
   if (e.target.matches("[data-look]")) { look.set({ [e.target.name]: e.target.value }); look.buzz(10); const x = $("#sample"); if (x) x.innerHTML = sample(); return; }
   const k = e.target.dataset.change, v = e.target.value; if (!k) return;
   if (k === "myDiv" || k === "myEl") { const p = me(); if (k === "myDiv") p.div = v; else if (v) p.el = v.split(" "); else delete p.el; S.me.who = uid(p); save("batch", "me"); render(); $(`[data-change=${k}]`).focus(); return; }
-  if (k === "weekOf") { weekOf = v; weekView(); } if (k === "pdiv") { pf.div = v; peopleRows(); } if (k === "pel") { pf.el = v; peopleRows(); } if (k === "fc") { ff.c = v; fileRows(); } if (k === "mcourse") TOOL.marks(v);
+  if (k === "weekOf") { weekOf = v; weekView(); } if (k === "pdiv") { pf.div = v; peopleRows(); } if (k === "pel") { pf.el = v; peopleRows(); } if (k === "fc") { ff.c = v; fileRows(); } if (k === "mcourse") TOOL.marks(v); if (k === "lkC") e.target.form.r.innerHTML = linkReadings(v);
   if (k === "odWeb" || k === "mail") { if (v && !/^https:\/\//.test(v)) return toast("That address should start with https://"); S.me[k] = v.trim().replace(/\/+$/, ""); save("me"); toast("Saved."); }
   if (k === "min") { S.me.min = Math.min(100, Math.max(1, +v || 80)); save("me"); toast("Saved."); }
 });
+document.addEventListener("toggle", e => { const d = e.target; if (d.matches?.(".fromMail details")) ff.open = d.open ? d.dataset.k : ff.open === d.dataset.k ? "" : ff.open; }, true);
 $("#pick").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) take(f); };
 addEventListener("dragover", e => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); document.body.classList.add("over"); } });
 addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("over"); });

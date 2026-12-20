@@ -273,13 +273,20 @@ dialog #toast{position:fixed}
 @media print{.rail,.side,.top,.tape{display:none}}
 
 /* subject sheet: readings, textbook, project */
-.rds{grid-column:2;display:grid;gap:8px;margin-top:6px}.rd{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}.rd>small{flex:1 1 180px}.rds .reads,.rd .reads{margin:0}
+.rds{grid-column:2;display:grid;gap:8px;margin-top:6px}.rd{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}.rd>small{flex:1 1 180px}.rds .reads,.rd .reads{margin:0;grid-column:1}.rd .reads:empty{display:none}
 .add{border:1.5px dashed var(--soft);background:none;color:var(--ink);border-radius:6px;min-height:34px;padding:4px 10px;font-size:.8125rem;font-weight:700}
 #cBook,#cProj{display:grid;gap:10px;justify-items:start;margin-top:24px;scroll-margin-top:80px}.pages{width:100%}.pages li{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}.pages b{font:800 1.375rem/1 var(--big);font-stretch:56%}.pages small{display:block}
 .proj{display:grid;gap:8px}.proj+.proj{margin-top:14px}.proj h4,#cProj>h4{font-weight:800;font-size:1.0625rem}.proj ul{list-style:disc;padding-left:20px;display:grid;gap:4px}
 .upf{display:grid;gap:14px}.upf select{width:100%}#upl{display:grid;gap:4px;overflow-wrap:anywhere}.fromMail .x svg{width:20px;height:20px}
 .binned{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:8px 6px 8px 16px}.binned b,.binned small{display:block;overflow-wrap:anywhere}.binned .x{width:44px;height:44px}
 #toast button{border:0;background:none;color:inherit;font-weight:800;text-decoration:underline;min-height:32px;padding:0 6px;pointer-events:auto}
+.lk{display:inline-flex;max-width:100%;border:1.5px solid #0005;border-radius:6px;min-height:34px;font-size:.8125rem;font-weight:700;color:#000}.lk a{color:inherit;text-decoration:none;padding:6px 4px 6px 10px;align-self:center;overflow-wrap:anywhere;min-width:0}.lk small{color:inherit;opacity:.75}.lk:hover{background:#0001}
+.reads .lk button{border:0;min-width:34px;padding:0;color:inherit;flex:none}.lk svg{width:16px;height:16px;display:block;margin:auto}dialog .lk{color:var(--ink);border-color:var(--line)}dialog .reads .add{border:1.5px dashed var(--soft)}
+.fromMail:has([open]){align-items:start}.fromMail:has([open]) .x{margin-top:8px}.fromMail details{min-width:0;interpolate-size:allow-keywords}.fromMail summary{cursor:pointer;list-style:none}.fromMail summary::-webkit-details-marker{display:none}
+.fromMail summary::after{content:"";width:8px;height:8px;border:solid var(--soft);border-width:0 2px 2px 0;rotate:45deg;transition:rotate .25s}.fromMail [open] summary::after{rotate:225deg}
+.fromMail details::details-content{height:0;overflow:clip;transition:height .25s,content-visibility .25s allow-discrete}.fromMail details[open]::details-content{height:auto}
+.lkf{display:grid;gap:12px;justify-items:start;max-width:520px}.lkf .field,.lkf select{width:100%}.fromMail .lkf{padding:4px 16px 18px 78px}.lkp{grid-template-columns:minmax(0,1fr) auto auto}
+@media(max-width:700px){.fromMail .lkf{padding-left:16px}.lkp{grid-template-columns:auto 1fr;gap:8px}.lkp>span{grid-column:1/-1}.lkp .btn{justify-self:start}}
 .doc small+small{display:block}.upf input[type=file]{padding-block:10px}
 .top .btn{white-space:nowrap;flex:none}.doc span .btn{margin-top:8px}#upl:empty{display:none}
 :is(#cBook,#cProj){scroll-margin-top:100px}:is(#cBook,#cProj)>h3{font:800 1.5rem/1.1 var(--big);font-stretch:80%;margin:0}:is(#cBook,#cProj) h4{margin:0}
