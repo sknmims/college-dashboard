@@ -303,3 +303,7 @@ dialog #toast{position:fixed}
 .doc small+small{display:block}.upf input[type=file]{padding-block:10px}
 .top .btn{white-space:nowrap;flex:none}.doc span .btn{margin-top:8px}#upl:empty{display:none}
 :is(#cBook,#cProj){scroll-margin-top:100px}:is(#cBook,#cProj)>h3{font:800 1.5rem/1.1 var(--big);font-stretch:80%;margin:0}:is(#cBook,#cProj) h4{margin:0}
+.moretools{grid-column:1/-1}.moretools>summary{cursor:pointer;padding:12px 14px;font-weight:700;font-size:.875rem;list-style:none}.moretools>summary::-webkit-details-marker{display:none}.moretools>summary::after{content:" +"}.moretools[open]>summary::after{content:" −"}.moretools .sheetlet{border-radius:0}
+.sh .x{width:auto;display:inline-flex;align-items:center;gap:4px;padding:0 8px;font-size:.8125rem;font-weight:700;opacity:1}
+.void{border-color:transparent;background:var(--well);opacity:.5}
+@media(max-width:700px){.tape{--size:min(96px,26vw)}.tape .dots{bottom:-52px}.tape ol{height:calc(var(--size)*.86 + 46px)}}

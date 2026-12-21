@@ -190,10 +190,11 @@ function drawNext() {
   <form class="addline" data-form="task"><input name="title" required maxlength="120" placeholder="Add a deadline" aria-label="Deadline"><input name="date" type="date" required aria-label="Date" value="${sel}"><button class="btn">Add</button></form>`;
 }
 const TOOLS = [["free", "Free together"], ["rooms", "Rooms now"], ["marks", "Marks needed"], ["group", "Mail a group"], ["extra", "Add a class"], ["ics", "Calendar file"], ["share", "Share with a batchmate"], ["links", "My links"], ["bin", "Bin"], ["claude", "Set up with Claude"]];
+let used = {}; try { used = JSON.parse(localStorage.toolUse || "{}"); } catch { /* private window */ } // how often each tool is opened here, to see which ones earn their place
 function tools() {
   const n = P.noClass(B(), today()) ? 0 : P.campus(B(), new Date().getDay(), nowMin()).length, sub = { free: "An hour that suits a group", rooms: n ? `${n} rooms in use` : "Every classroom, any hour", marks: "To hit your target", group: "Copy their addresses", extra: "Extra or moved sessions", ics: "Classes in your calendar", share: "Batch pack in one file", links: pl((S.me.links || []).length, "link") + " saved", bin: binned().length ? pl(binned().length, "removed item") : "Nothing in it" };
   return `<a class="coupon" ${S.me.mail ? `href="${esc(S.me.mail)}" target="_blank" rel="noopener" data-do="seen"` : 'href="#setup"'}>${ICON.mail}<span><b>Mail dashboard</b><small>${S.feed ? `Last shared ${esc(new Date(S.feed.at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: look.v.clock === "12" }))}` : S.me.mail ? "College mail, sorted" : "Add its link in Settings"}</small></span>${S.me.fresh ? `<span class="new" aria-label="${S.me.fresh} new">${S.me.fresh}</span>` : ""}</a>
-  <button class="coupon" data-do="go" data-a="people">${ICON.people}<span><b>Find someone</b><small>${B().people.length} people in the batch</small></span></button>` + TOOLS.filter(([k]) => sub[k]).map(([k, a]) => `<button class="coupon" data-do="tool" data-a="${k}">${ICON[k === "extra" ? "add" : k]}<span><b>${a}</b><small>${sub[k]}</small></span></button>`).join("");
+  <button class="coupon" data-do="go" data-a="people">${ICON.people}<span><b>Find someone</b><small>${B().people.length} people in the batch</small></span></button>` + (ts => ts.slice(0, 2).join("") + `<details class="moretools"><summary>More tools</summary><div class="sheetlet">${ts.slice(2).join("")}</div></details>`)(TOOLS.filter(([k]) => sub[k]).sort(([a], [b]) => (used[b] || 0) - (used[a] || 0)).map(([k, a]) => `<button class="coupon" data-do="tool" data-a="${k}">${ICON[k === "extra" ? "add" : k]}<span><b>${a}</b><small>${sub[k]}</small></span></button>`));
 }
 function todayView() {
   const t = B().term, wk = Math.floor((P.day(tapeDay(today())) - P.day(t.start)) / 6048e5) + 1;
@@ -214,7 +215,7 @@ function updates() {
 }
 function drawBell() {
   const b = $("#bell"); if (!b) return; const u = updates(), n = u.todo.length + u.news.length;
-  b.innerHTML = ICON.bell + (n ? `<span class="new" aria-hidden="true">${n > 99 ? "99+" : n}</span>` : ""); b.setAttribute("aria-label", n ? `Updates: ${pl(u.todo.length, "to-do", "to-dos")}, ${u.news.length} new` : "Updates: nothing new");
+  b.innerHTML = ICON.bell + (n ? `<span class="new" aria-hidden="true">${n > 99 ? "99+" : n}</span>` : ""); b.setAttribute("aria-label", n ? `${pl(n, "update")}: ${pl(u.todo.length, "to-do", "to-dos")}, ${u.news.length} new` : "Updates: nothing new");
 }
 const WHAT = { quiz: "Quiz", exam: "Exam", deadline: "Deadline", class: "Class", cancelled: "Class called off", marks: "Marks", event: "Event" };
 // What one line says: [left, title, details, red note, what a tap does]
@@ -370,14 +371,19 @@ function personSheet(id) {
 /* ---------- files ---------- */
 const ff = { q: "", c: "", open: "" };
 // Tap a link and it opens up below: go to it, or say which reading it's for.
-const fileRow = d => { const k = "f " + d.p; return `<li class="fromMail"><details name="lk" data-k="${esc(k)}" ${ff.open === k ? "open" : ""}><summary class="doc"><span class="r">${d.outline ? "CO" : d.sessions.length ? d.sessions[0] + (d.sessions.length > 1 ? "-" + d.sessions.at(-1) : "") : ""}</span><span><b>${esc(docName(d.p))}</b><small>${esc([d.outline ? "Course outline" : d.book ? "Textbook" : d.sessions.length ? "Session " + d.sessions.join(", ") : "", ext(d.p), d.p.split("/").slice(0, -1).join(", ")].filter(Boolean).join(", "))}</small>${d.reads[0] ? `<small>For: ${esc(d.reads[0].t)}</small>` : ""}</span></summary>${fileForm(d)}</details></li>`; };
+const fileRow = d => { const k = "f " + d.p; return `<li class="fromMail"><details name="lk" data-k="${esc(k)}" ${ff.open === k ? "open" : ""}><summary class="doc"><span class="r">${d.outline ? "CO" : d.sessions.length ? d.sessions[0] + (d.sessions.length > 1 ? "-" + d.sessions.at(-1) : "") : ""}</span><span><b>${esc(docName(d.p))}</b><small>${esc([d.reads[0] ? "For: " + d.reads[0].t : d.outline ? "Course outline" : d.book ? "Textbook" : d.sessions.length ? "Session " + d.sessions.join(", ") : d.p.split("/").slice(0, -1).join(", "), ext(d.p)].filter(Boolean).join(", "))}</small></span></summary>${fileForm(d)}</details></li>`; };
 function mailRow(f, l) {
-  const face = `<span class="r">${l?.outline ? "CO" : esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([l?.outline && "Course outline", (l?.c ? course(l.c) : findCourse(B().courses, f.course))?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small>${l?.reads[0] ? `<small>For: ${esc(l.reads[0].t)}${beaten(l) ? ". You have the file, so College shows that instead." : ""}</small>` : ""}</span>`;
+  const face = `<span class="r">${l?.outline ? "CO" : esc(ext(f.name) || "link")}</span><span><b>${esc(f.name)}</b><small>${esc([l?.outline && "Course outline", (l?.c ? course(l.c) : findCourse(B().courses, f.course))?.name, f.from, f.at && short(f.at.slice(0, 10))].filter(Boolean).join(", "))}</small>${l?.reads[0] ? `<small>For: ${esc(l.reads[0].t)}${beaten(l) ? " (you have the file)" : ""}</small>` : ""}</span>`;
   const k = l ? l.key : "m " + f.link + f.name, bin = f.own ? "" : `<button type="button" class="btn" data-do="drop" data-a="${esc("file:file " + f.link + f.name)}">Move to bin</button>`;
   return `<li class="fromMail"><details name="lk" data-k="${esc(k)}" ${ff.open === k ? "open" : ""}><summary class="doc">${face}</summary>${l ? linkForm(l, bin) : `<div class="lkf"><div class="row">${bin}</div></div>`}</details></li>`;
 }
 const readOpt = (v, t, on) => `<option value="${esc(JSON.stringify(v))}" ${on ? "selected" : ""}>${esc(t)}</option>`;
-const readOpts = (c, n = "", t = "") => `${readOpt(["co", ""], "The course outline", n === "co")}${c.book ? readOpt(["book", ""], "The textbook: " + c.book, n === "book") : ""}${c.sessions.map(([k, topic]) => { const xs = P.readings(c, S.pins).filter(r => r.n === k && !r.book); return xs.length ? `<optgroup label="${esc(`Session ${k}: ${topic}`)}">${xs.map(r => readOpt([k, r.t], r.t, k === n && r.t === t)).join("")}</optgroup>` : ""; }).join("")}`;
+const readOpts = (c, n = "", t = "") => `${readOpt(["co", ""], "The course outline", n === "co")}${c.book ? readOpt(["book", ""], "The textbook: " + c.book, n === "book") : ""}${c.sessions.map(([k, topic]) => { const xs = P.readings(c, S.pins).filter(r => r.n === k && !r.book); return `<optgroup label="${esc(`Session ${k}: ${topic}`)}">${xs.map(r => readOpt([k, r.t], r.t, k === n && r.t === t)).join("")}${readOpt([k, "", 1], `New reading in session ${k}…`)}</optgroup>`; }).join("")}`;
+// The box for a new reading's name, shown when "New reading" is picked
+const nrField = '<label class="field" hidden>New reading’s name<input name="nr" maxlength="200" autocomplete="off" placeholder="As the outline names it"></label>';
+const nrShow = f => { const nw = !!JSON.parse(f.r.value || "[]")[2]; f.nr.parentNode.hidden = !nw; f.nr.required = nw; if (nw) f.nr.focus(); };
+// What a form's Reading field says, adding a new reading to its session first. null if the new one has no name.
+function readOf(cid, f) { const [n, t, nw] = JSON.parse(f.r || '["",""]'); if (!nw) return { n, t }; const name = (f.nr || "").trim(); if (!name) return null; const c = course(cid), v = P.addRead(c, S.pins, n, name); if (v) S.pins[P.readsKey(c, n)] = v; return { n, t: name }; }
 const linkReadings = (c, n, t) => readOpt(["", ""], "Not one of the listed readings") + (c && c !== "-" ? readOpts(course(c), n, t) : "");
 const subjects = () => mine().length ? mine() : B().courses;
 const subjectOpts = id => [...new Set([...subjects(), ...B().courses.filter(c => c.id === id)])].map(c => `<option value="${esc(c.id)}" ${c.id === id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
@@ -386,7 +392,7 @@ function fileForm(d, extra = "", open = true) {
   const pin = S.pins[P.pinKey(d.p)], c = d.course || (pin?.c === "-" ? "-" : ""), r = d.reads[0];
   return `<form class="lkf" data-form="fp" data-p="${esc(d.p)}">${open ? `<div class="row"><button type="button" class="btn main" data-do="doc" data-a="${esc(d.p)}">Open file</button>${S.sync?.secret ? `<button type="button" class="btn" data-do="replace" data-a="${esc(d.p)}">Replace file</button>` : ""}</div>` : ""}
   <label class="field">Subject<select name="c" data-change="lkC" required><option value="">Choose a subject</option>${subjectOpts(c)}<option value="-" ${c === "-" ? "selected" : ""}>General (no subject)</option></select></label>
-  <label class="field">Reading<select name="r">${linkReadings(c, d.outline ? "co" : d.book ? "book" : r?.n, r?.t)}</select></label>
+  <label class="field">Reading<select name="r" data-change="rd">${linkReadings(c, d.outline ? "co" : d.book ? "book" : r?.n, r?.t)}</select></label>${nrField}
   <div class="row"><button class="btn">Save</button>${pin ? `<button type="button" class="btn" data-do="fileAuto" data-a="${esc(d.p)}">Undo my choice</button>` : ""}${extra}</div></form>`;
 }
 async function pinFile(p, v) {
@@ -396,7 +402,7 @@ function linkForm(l, extra = "") {
   const r = l.reads[0];
   return `<form class="lkf" data-form="lk" data-k="${esc(l.key)}"><a class="btn main" href="${esc(l.link)}" target="_blank" rel="noopener">${direct(l) ? "Open link" : "Open the mail"}</a>
   <label class="field">Subject<select name="c" data-change="lkC" required><option value="">Choose a subject</option>${subjectOpts(l.c)}</select></label>
-  <label class="field">Reading<select name="r">${linkReadings(l.c, l.book ? "book" : r?.n, r?.t)}</select></label>
+  <label class="field">Reading<select name="r" data-change="rd">${linkReadings(l.c, l.book ? "book" : r?.n, r?.t)}</select></label>${nrField}
   <div class="row"><button class="btn">Save</button>${l.pin ? `<button type="button" class="btn" data-do="linkOff" data-a="${esc(l.key)}">${l.own ? "Remove this link" : "Undo my choice"}</button>` : ""}${extra}</div></form>`;
 }
 const setLink = k => { const l = linkList().find(x => x.key === k); if (l) sheet("What is this link for?", l.name, linkForm(l)); };
@@ -416,11 +422,13 @@ function fileRows() {
   const links = new Map(linkList().map(l => [l.key, l])), of = f => links.get(P.linkKey(f)), mail = mailFiles().filter(f => !have.has(norm(docName(f.name))) && !S.hide.includes("file " + f.link + f.name) && hit([f.name, f.course, of(f) && course(of(f).c).name].join(" ")) && (!ff.c || (of(f)?.c || findCourse(B().courses, f.course)?.id) === ff.c)).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
   const way = S.ups.filter(u => u.st !== "done").concat(sending.filter(s => !S.ups.some(u => u.id === s.id)));
   const groups = [...mine(), ...B().courses.filter(c => !mine().includes(c)), { id: "", name: "Everything else" }].map(c => [c, docs.filter(d => d.course === c.id && (!ff.c || ff.c === c.id) && hit(d.p + " " + c.name)).sort((a, b) => !!b.outline - !!a.outline || (a.sessions[0] || 0) - (b.sessions[0] || 0) || a.p.localeCompare(b.p))]).filter(([, d]) => d.length);
-  $("#flist").innerHTML = (way.length ? `<section class="group"><h2>On the way to OneDrive</h2><ul class="list">${way.map(upRow).join("")}</ul></section>` : "") + (mail.length ? `<section class="group"><h2>${access === "granted" || fromPC() ? "In your mail, not in your folder yet" : "Files in your mail"}</h2>${access === "granted" || fromPC() ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 100).map(f => mailRow(f, of(f))).join("")}</ul></section>` : "")
-    + groups.map(([c, ds]) => `<section class="group"><h2>${c.id ? `<span class="paper" style="--p:${paper(c.id)}"></span>` : ""}${esc(c.name)}</h2><ul class="list">${ds.map(fileRow).join("")}</ul></section>`).join("") || `<p class="soft" style="margin-top:20px">${docs.length ? "No file matches that." : "Connect your college folder in Settings and its files show up here, sorted by course and session."}</p>`;
+  const notYet = (mail.length ? `<section class="group"><h2>${access === "granted" || fromPC() ? "Not filed yet: in your mail, not in your folder" : "Files in your mail"}</h2>${access === "granted" || fromPC() ? "" : '<p class="soft">Some of these may already be in your folder. This page can\'t see it right now.</p>'}<ul class="list">${mail.slice(0, 100).map(f => mailRow(f, of(f))).join("")}</ul></section>` : "");
+  $("#flist").innerHTML = (way.length ? `<section class="group"><h2>On the way to OneDrive</h2><ul class="list">${way.map(upRow).join("")}</ul></section>` : "")
+    + groups.map(([c, ds]) => `<section class="group"><h2>${c.id ? `<span class="paper" style="--p:${paper(c.id)}"></span>` : ""}${esc(c.name)}</h2><ul class="list">${ds.map(fileRow).join("")}</ul></section>`).join("") + notYet || `<p class="soft" style="margin-top:20px">${docs.length ? "No file matches that." : "Connect your college folder in Settings and its files show up here, sorted by course and session."}</p>`;
 }
 function filesView() {
-  $("#view").innerHTML = `<div class="top"><h1>Files</h1><small>${pl(docs.length, "file")}${access === "granted" ? ", live from your folder" : S.od.length ? ", from OneDrive" : fromPC() ? ", as your PC last saw them" : ""}</small><button class="btn main" data-do="addFiles">Add files</button></div>
+  $("#view").innerHTML = `<div class="top"><h1>Files</h1><small>${pl(docs.length, "file")}${access === "granted" ? ", live from your folder" : S.od.length ? ", from OneDrive" : fromPC() ? ", as your PC last saw them" : ""}</small>${S.sync?.secret ? '<button class="btn main" data-do="addFiles">Add files</button>' : ""}</div>
+  ${S.sync?.secret ? "" : '<p class="note">To upload files from here, set up “Phone and PC” in Settings.<br><button class="btn" data-do="go" data-a="setup">Open Settings</button></p>'}
   ${access !== "granted" && canDir && !fromPC() ? `<p class="note">${S.dir ? "Your browser needs a tap to read the folder again." : "Connect your trimester folder to see which files you already have."}<br><button class="btn" data-do="${S.dir ? "reconnect" : "connect"}">${S.dir ? "Reconnect" : "Connect"} folder</button></p>` : ""}
   <div class="bar"><input type="search" id="fq" placeholder="File or course" aria-label="Find a file" value="${esc(ff.q)}"><select data-change="fc" aria-label="Course"><option value="">Every course</option>${B().courses.filter(c => docs.some(d => d.course === c.id)).map(c => `<option value="${esc(c.id)}" ${ff.c === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div><div id="flist"></div>`;
   fileRows(); $("#fq").oninput = e => { ff.q = e.target.value; fileRows(); };
@@ -432,7 +440,7 @@ function attRow(name, p, rows, s, min, upTo) {
   const say = s.pct == null ? "No classes marked yet." : s.need ? `Attend the next ${pl(s.need, "class", "classes")} to get back to ${min}%.` : s.canMiss < 0 ? `Below ${min}% for the trimester, even with full attendance from here.` : s.canMiss === 0 ? "You can't miss another one." : `You can miss ${s.canMiss} more.`, past = rows.filter(r => r.status || r.check);
   return `<li class="${s.pct != null && (s.pct < min || s.canMiss < 0) ? "low" : ""}" style="--p:${p}"><span class="edge"></span><div class="in"><h3>${esc(name)}</h3><p class="say">${say}</p><small>${[s.held && `${s.present} of ${s.held} held`, s.left && `${s.left} to go`, upTo && `SAP entered up to ${short(upTo)}`, s.exempt && `${s.exempt} exempt or late admission, not counted`].filter(Boolean).join(", ")}</small>
   <div class="holes" aria-hidden="true">${rows.map(r => `<i class="${["P", "A", "E", "L"].includes(r.status) ? r.status : ""} ${r.check || ""} ${r.extra ? "ex" : ""}"></i>`).join("")}</div>
-  ${past.length ? `<details class="by"><summary>Class by class</summary><ul>${past.map(r => `<li class="${r.check || ""}"><span>${short(r.date)}, ${t12(r.start)}${r.extra ? " <em>Extra</em>" : ""}</span><b>${SAID[r.status] || "Not marked"}</b><small>${CHECK[r.check] || ""}</small></li>`).join("")}</ul></details>` : ""}</div><div class="big">${s.pct == null ? "–" : Math.round(s.pct * 10) / 10 + "%"}</div></li>`;
+  ${past.length ? `<details class="by"><summary>Class by class</summary><ul>${past.map(r => `<li class="${r.check || ""}"><span>${short(r.date)}, ${t12(r.start)}${r.extra ? " <em>Extra</em>" : ""}</span><b>${SAID[r.status] || "Not marked"}</b><small>${CHECK[r.check] || ""}</small></li>`).join("")}</ul></details>` : ""}</div><div class="big">${s.pct == null ? "" : Math.round(s.pct * 10) / 10 + "%"}</div></li>`;
 }
 // A browser add-on can fetch the report once you have signed in to SAP. Without it, you add the PDF yourself.
 const sapOn = () => !!document.documentElement.dataset.sapButton;
@@ -464,7 +472,7 @@ function attendanceView() {
   $("#view").innerHTML = `<div class="top"><h1>Attendance</h1><div class="row"><button class="btn ${sapOn() ? "" : "main"}" data-do="pick">Add SAP report</button>${sapOn() ? '<button class="btn main" data-do="sapGet">Get from SAP</button>' : ""}</div></div>
   <p class="soft">You need ${min}% in each course to sit its term-end exam.${S.sap ? "" : " Punch tickets as you go. A SAP report then checks your marks."}</p>
   ${sapPanel(v)}
-  ${blank.length ? `<div class="todo"><span><b>${pl(blank.length, "class", "classes")}</b> you haven't marked</span><button class="btn" data-do="allP">I attended all of them</button></div>` : ""}
+  ${blank.length ? `<div class="todo"><span><b>${pl(blank.length, "class", "classes")}</b> you haven't marked</span><button class="btn" data-do="allP">Mark all ${blank.length} as attended</button></div>` : ""}
   <ul class="att">${mine().map(c => attRow(c.name, paper(c.id), pl0.filter(x => x.course === c.id && x.status !== "X"), statsOf(c), min, v.last[c.id])).join("")}</ul>
   ${Object.keys(other).length ? `<section class="group"><h2>Also in your SAP report</h2><ul class="att">${Object.entries(other).map(([n, r]) => attRow(n, "#d5d9e0", r, P.attendance(r, { min }), min)).join("")}</ul></section>` : ""}`;
 }
@@ -491,7 +499,7 @@ function setupView() {
   <section class="set"><h2>Font and display</h2>${lookBox()}</section>
   <section class="set"><h2>Everyday use</h2>${seg("open", "Open on", TABS)}${seg("clock", "Time", [["12", "2:00 pm"], ["24", "14:00"]])}${seg("motion", "Motion", [["system", "Same as device"], ["less", "Less"]])}${"vibrate" in navigator ? seg("buzz", "Vibration", [["on", "On"], ["off", "Off"]]) : ""}
     <label class="field">Attendance you need, in percent<input data-change="min" type="number" min="1" max="100" value="${S.me.min || b.term?.minAttendance || 80}"></label></section>
-  <section class="set"><h2>College files</h2>${dropBox}${checks(loaded())}<div class="row"><button class="btn" data-do="claude">Set up with Claude</button><button class="btn" data-do="paste">Paste from Mail dashboard</button><button class="btn" data-do="step" data-a="1">Run setup again</button></div></section>
+  <section class="set"><h2>College files</h2>${dropBox}${checks(loaded())}<div class="row"><button class="btn" data-do="claude">Set up with Claude</button><button class="btn" data-do="step" data-a="1">Run setup again</button></div></section>
   <section class="set"><h2>College folder</h2>${folderBox()}${mailBox()}</section>
   ${syncBox()}
   <section class="set"><h2>Your data</h2><p class="soft">${S.sync?.secret ? "It lives in this browser. Sync keeps a locked copy that only your devices can open." : "It lives only in this browser."} Save a copy now and then, and before switching phones.</p><div class="row"><button class="btn" data-do="backup">Save a full copy</button><button class="btn" data-do="tool" data-a="share">Share with a batchmate</button><button class="btn" data-do="wipe">Erase everything here</button></div></section></div>`;
@@ -555,7 +563,7 @@ function courseSheet(id, n) {
   ${c.project || c.book ? `<div class="row">${c.book ? '<button class="btn" data-do="jump" data-a="cBook">Textbook readings</button>' : ""}${c.project ? '<button class="btn" data-do="jump" data-a="cProj">Project</button>' : ""}</div>` : ""}
   ${s?.pct != null ? `<p><b>${Math.round(s.pct)}% attendance.</b> ${s.canMiss >= 0 ? `You can miss ${s.canMiss} more.` : "Below the limit."}</p>` : ""}
   ${loose.length ? `<div class="reads">${loose.join("")}</div>` : ""}
-  <div>${coRow(c, ls)}${c.sessions.length ? c.sessions.map(([k, topic, read]) => { const x = list.find(y => y.n === k), f = docsFor(id, k); return `<div class="sess ${+n === k ? "cur" : ""}"><span class="n">${k}</span><div class="sh"><div><b>${esc(topic)}</b>${x ? `<br><small>${short(x.date)}, ${t12(x.start)}</small>` : ""}</div><button class="x" data-do="editSess" data-a="${esc(id)}" data-n="${k}" aria-label="Edit the readings for session ${k}" title="Edit readings">${ICON.edit}</button></div>${readRows(c, k, f, ls)}</div>`; }).join("") : '<p class="soft">No session plan loaded for this course.</p>'}</div>${bookPart(c)}${projectPart(c, list)}`, paper(id));
+  <div>${coRow(c, ls)}${c.sessions.length ? c.sessions.map(([k, topic, read]) => { const x = list.find(y => y.n === k), f = docsFor(id, k); return `<div class="sess ${+n === k ? "cur" : ""}"><span class="n">${k}</span><div class="sh"><div><b>${esc(topic)}</b>${x ? `<br><small>${short(x.date)}, ${t12(x.start)}</small>` : ""}</div><button class="x" data-do="editSess" data-a="${esc(id)}" data-n="${k}" aria-label="Edit the readings for session ${k}" title="Edit readings">${ICON.edit}Edit</button></div>${readRows(c, k, f, ls)}</div>`; }).join("") : '<p class="soft">No session plan loaded for this course.</p>'}</div>${bookPart(c)}${projectPart(c, list)}`, paper(id));
   const cur = $(".sess.cur", d); if (cur) d.scrollTop = cur.offsetTop - 130;
 }
 const readLine = r => `<li><input name="r" value="${esc(r)}" maxlength="200" aria-label="Reading" autocomplete="off"><button type="button" class="x" data-do="dropLine" aria-label="Remove this reading" title="Remove">×</button></li>`;
@@ -623,15 +631,14 @@ async function loadUps(force) {
   try { const [ups, od, links] = await Promise.all([store({ do: "list" }), store({ do: "files" }).catch(() => S.od), store({ do: "links" }).catch(() => S.links)]); if (same([ups, od, links], [S.ups, S.od, S.links])) return; Object.assign(S, { ups, od, links }); await put("ups", "od", "links"); useDocs(S.me.docs); if (view === "files") fileRows(); } catch { /* the next round tries again */ }
 }
 function upRow(u) {
-  const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `${s.id.startsWith("new") ? "Starting" : `Uploading, ${s.pct}% of ${(s.size / 1e6).toFixed(1)} MB`}. Keep this page open.` : u.st === "sent" ? `Uploaded. OneDrive gets it within about 5 minutes.${u.why ? " Trying again: " + u.why : ""}` : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : "The upload didn't finish. Remove it and add the file again.";
+  const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `${s.id.startsWith("new") ? "Starting" : `Uploading, ${s.pct}% of ${(s.size / 1e6).toFixed(1)} MB`}. Keep this page open.` : u.st === "sent" ? (Date.now() - Date.parse(u.at) > 6e5 ? "Still on the way. OneDrive can take up to 25 minutes before this shows as failed." : "Uploaded. OneDrive gets it within about 5 minutes.") + (u.why ? " Trying again: " + u.why : "") : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : "The upload didn't finish. Remove it and add the file again.";
   const k = "u " + u.id, more = (u.st === "failed" && !/^A different file/.test(u.why || "") ? `<button type="button" class="btn" data-do="upAgain" data-a="${esc(u.id)}">Try again</button>` : "") + (s && !s.err ? "" : `<button type="button" class="btn" data-do="upDrop" data-a="${esc(u.id)}">Remove</button>`);
   return `<li class="fromMail"><details name="lk" data-k="${esc(k)}" ${ff.open === k ? "open" : ""}><summary class="doc"><span class="r">${esc(ext(n))}</span><span><b>${esc(n)}</b><small>${esc(c)}</small><small>${esc(say)}</small></span></summary>${fileForm(asDoc({ p: u.path }), more, false)}</details></li>`;
 }
 let adding = null;
-// With "pin" it only changes what a file already in the folder is for.
 function addFiles(o = {}) {
   if (!S.sync?.secret) return sheet("Add files", "", `<p>College sends files to OneDrive through your own sync store. Set up “Phone and PC” in Settings first.</p><button class="btn main" data-do="go" data-a="setup">Open Settings</button>`);
-  adding = { files: [], c: "", n: "", t: "", k: "", ...o }; const a = adding, cs = mine().length ? mine() : B().courses; if (!a.c && a.files[0]) guess();
+  adding = { files: [], c: "", n: "", t: "", k: "", nw: 0, ...o }; const a = adding, cs = mine().length ? mine() : B().courses; if (!a.c && a.files[0]) guess();
   function guess() {
     const ones = a.files.map(f => { const hit = cs.map(c => [c, P.fileReads(c, f.name)]).filter(([, r]) => r.book || r.reads.length); return hit.length === 1 && hit[0]; }), one = ones.find(Boolean);
     a.c = one ? one[0].id : P.fileCourse(cs, a.files[0].name)?.id || ff.c || ""; if (!one) return; if (a.files.length > 1) return void (a.n = "auto"); // each file finds its own
@@ -639,23 +646,23 @@ function addFiles(o = {}) {
   }
   sheet("Add files", "They go to your OneDrive folder", `<form data-form="up" class="upf"><label class="field">Files<input type="file" name="f" multiple></label><ul id="upl"></ul>
   <label class="field">Subject<select name="c" required><option value="">Choose a subject</option>${[...new Set([...cs, ...B().courses.filter(c => c.id === a.c)])].map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}<option value="-">General (no subject)</option></select></label>
-  <label class="field">Reading<select name="r"></select></label><label class="field">Folder<select name="k"></select></label><label class="field">New folder’s name<input name="kn" maxlength="60" placeholder="PPTs" autocomplete="off"></label><p class="soft" id="upw"></p><button class="btn main">Upload</button></form>`);
+  <label class="field">Reading<select name="r"></select></label>${nrField}<label class="field">Folder<select name="k"></select></label><label class="field">New folder’s name<input name="kn" maxlength="60" placeholder="PPTs" autocomplete="off"></label><p class="soft" id="upw"></p><button class="btn main">Upload</button></form>`);
   const f = $("#sheet form"), draw = () => {
     f.c.value = a.c; const c = course(a.c), opt = readOpt;
     f.r.innerHTML = `${opt(["", ""], "Not one of the listed readings")}${a.files.length > 1 ? opt(["auto", ""], "Each file’s own, worked out from its name") : ""}${readOpts(c)}`;
     f.r.parentNode.hidden = !a.c || a.c === "-"; const ask = f.k.required = !!a.c && a.n === "", dir = a.c ? folderOf(c) : "", subs = ask ? subsOf(dir) : []; f.k.parentNode.hidden = !ask; f.kn.parentNode.hidden = !(f.kn.required = ask && a.k === "+");
     f.k.innerHTML = [["", "Choose a folder"], ...subs.map(s => ["/" + s, s]), ["+", "New folder…"], [".", `No folder, just in “${dir}”`]].map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join(""); f.k.value = a.k; if (f.k.selectedIndex < 0) f.k.value = a.k = "";
-    f.r.value = JSON.stringify([a.n, a.n === "book" ? "" : a.t]); if (f.r.selectedIndex < 0) f.r.selectedIndex = 0; const ul = $("#upl"); if (ul) ul.innerHTML = a.files.map(x => `<li>${esc(fileName(x.name))} <small>${x.size >= 1e6 ? (x.size / 1e6).toFixed(1) + " MB" : Math.ceil(x.size / 1e3) + " KB"}${x.size > MAXUP ? ", too big" : !x.size ? ", empty" : ""}</small></li>`).join("");
+    f.r.value = JSON.stringify(a.nw ? [a.n, "", 1] : [a.n, a.n === "book" ? "" : a.t]); if (f.r.selectedIndex < 0) f.r.selectedIndex = 0; f.nr.parentNode.hidden = !(f.nr.required = !!a.nw); const ul = $("#upl"); if (ul) ul.innerHTML = a.files.map(x => `<li>${esc(fileName(x.name))} <small>${x.size >= 1e6 ? (x.size / 1e6).toFixed(1) + " MB" : Math.ceil(x.size / 1e3) + " KB"}${x.size > MAXUP ? ", too big" : !x.size ? ", empty" : ""}</small></li>`).join("");
     $("#upw").textContent = a.files.some(x => x.size > MAXUP) ? "Files over 50 MB can't go this way. Put those in your OneDrive folder yourself, then set their reading from the Files page." : a.c && (!ask || a.k && (a.k !== "+" || subOf(a, f.kn.value))) ? `Goes to “${[dir, subOf(a, f.kn.value)].filter(Boolean).join("”, then “")}”.` : "";
   };
-  f.c.onchange = () => { a.c = f.c.value; a.n = a.t = a.k = ""; draw(); }; f.r.onchange = () => { [a.n, a.t] = JSON.parse(f.r.value); draw(); }; f.k.onchange = () => { a.k = f.k.value; draw(); if (a.k === "+") f.kn.focus(); }; f.kn.oninput = draw; if (f.f) f.f.onchange = () => { a.files = [...f.f.files]; if (!o.c && a.files[0]) { a.n = a.t = ""; guess(); } draw(); }; draw();
+  f.c.onchange = () => { a.c = f.c.value; a.n = a.t = a.k = ""; a.nw = 0; draw(); }; f.r.onchange = () => { [a.n, a.t, a.nw = 0] = JSON.parse(f.r.value); draw(); if (a.nw) f.nr.focus(); }; f.k.onchange = () => { a.k = f.k.value; draw(); if (a.k === "+") f.kn.focus(); }; f.kn.oninput = draw; if (f.f) f.f.onchange = () => { a.files = [...f.f.files]; if (!o.c && a.files[0]) { a.n = a.t = ""; a.nw = 0; guess(); } draw(); }; draw();
 }
 // The subfolder to use. A typed name that's already there, in any capitals, is that folder.
 const subOf = (a, typed) => { if (a.n !== "") return ""; if (a.k !== "+") return a.k.startsWith("/") ? a.k.slice(1) : ""; const s = safe(safe(typed).slice(0, 60)); return subsOf(folderOf(course(a.c))).find(x => x.toLowerCase() === s.toLowerCase()) || s; };
 const pinTo = (name, a) => { const k = P.pinKey(name); a.n === "auto" ? delete S.pins[k] : S.pins[k] = { c: a.c, n: a.n, t: a.t }; };
 async function upload() {
   const a = adding, c = course(a.c); if (!a.c) return toast("Choose a subject.");
-  const ok = a.files.filter(f => f.size && f.size <= MAXUP && !/\.json$/i.test(f.name)), top = folderOf(c), sub = subOf(a, $("#sheet form").kn.value), dir = sub ? `${top}/${sub}` : top; if (a.n === "" && (!a.k || a.k === "+" && !sub)) return toast("Choose a folder, or type a name for a new one."); if (!ok.length) return toast(a.files.length ? "None of these can be uploaded." : "Choose a file first."); $("#sheet").close(); go("files"); let had = 0, where = "";
+  const ok = a.files.filter(f => f.size && f.size <= MAXUP && !/\.json$/i.test(f.name)), top = folderOf(c), sub = subOf(a, $("#sheet form").kn.value), dir = sub ? `${top}/${sub}` : top; if (a.n === "" && (!a.k || a.k === "+" && !sub)) return toast("Choose a folder, or type a name for a new one."); if (!ok.length) return toast(a.files.length ? "None of these can be uploaded." : "Choose a file first."); if (a.nw) { const r = readOf(a.c, { r: JSON.stringify([a.n, "", 1]), nr: $("#sheet form").nr.value }); if (!r) return toast("Type the new reading’s name."); a.t = r.t; a.nw = 0; } $("#sheet").close(); go("files"); let had = 0, where = "";
   for (const f of ok) {
     let name = fileName(f.name); const at = n => `${dir}/${n}`.toLowerCase(), taken = n => docs.find(d => d.p.toLowerCase() === at(n)) || S.ups.concat(sending).find(u => u.path.toLowerCase() === at(n) && u.st !== "done"), low = `/${name}`.toLowerCase(), was = [...docs, ...S.ups, ...sending].find(d => { const p = (d.p || d.path).toLowerCase(); return d.st !== "failed" && !d.err && p.startsWith(top.toLowerCase() + "/") && p.endsWith(low) && +(d.s ?? d.size) === f.size && (d.p || d.st !== "done" && d.st !== "new"); });
     if (was) { where = was.p || was.path; pinTo(where, a); had++; continue; } // the same file again, perhaps saved from your mail: just note what it's for
@@ -682,7 +689,7 @@ async function replaceFile(p) {
 }
 addEventListener("beforeunload", e => { if (sending.some(s => !s.err)) e.preventDefault(); });
 
-let circle = [];
+let circle = [], undoP = [];
 const TOOL = {
   bin() {
     const L = binned(), what = { item: "From mail", file: "File in your mail", task: "Added by you", extra: "Extra class", link: "Link" };
@@ -795,14 +802,14 @@ addEventListener("popstate", e => { $("#sheet").close(); if (S.step && e.state?.
 let installer = null; addEventListener("beforeinstallprompt", e => { e.preventDefault(); installer = e; if (view === "setup" || S.step === 4) render(); });
 const DO = {
   go: a => { if (a === view && $("#rail").classList.contains("tuck")) return $("#rail").classList.remove("tuck"); $("#sheet").close(); go(a); }, today: () => { if (view !== "today") { sel = today(); return go("today"); } tape?.to(tapeDay(today())); }, day: a => tape.to(a),
-  mark: (a, b) => mark(b, a), doc: a => openDoc(a), find, close: () => $("#sheet").close(), tool: (a, b) => TOOL[a](b.dataset.n), claude: () => TOOL.claude(),
+  mark: (a, b) => mark(b, a), doc: a => openDoc(a), find, close: () => $("#sheet").close(), tool: (a, b) => { used[a] = (used[a] || 0) + 1; try { localStorage.toolUse = JSON.stringify(used); } catch { /* private window */ } TOOL[a](b.dataset.n); }, claude: () => TOOL.claude(),
   step: a => step(+a), finish, next: () => { if ($$("#view input[type=url]").some(i => !i.reportValidity())) return; S.step < 4 ? step(S.step + 1) : finish(); }, iAm: a => { S.me.who = a; save("me"); scrollTo(0, 0); render(); $("#view h1").focus({ preventScroll: true }); }, notMe: () => { delete S.me.who; save("me"); render(); $("#whoq")?.focus(); },
   course: (a, b) => morph(b.closest(".ticket,.mini"), () => courseSheet(a, b.dataset.n)), person: a => personSheet(a), sharePerson: a => sharePeople([a]), pickOn: () => { picking = true; drawPicks(); }, pickEnd: endPick, pickCopy: () => copy(cards([...picked]), copied(picked.size)), pickShare: () => sharePeople([...picked]), copy: a => copy(a, a.includes("@") ? `${pl(a.split("; ").length, "address", "addresses")} copied.` : "Copied."),
   addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => { const d = docs.find(x => x.p === a); if (d) sheet("What is this file for?", docName(a), fileForm(d)); }, fileAuto: a => pinFile(a, null), replace: a => replaceFile(a),
   editSess: (a, b) => editSess(a, +b.dataset.n), sessReset: (a, b) => saveSess(a, +b.dataset.n, null), dropLine: (a, b) => b.closest("li").remove(), addLine: (a, b) => { $(".rlist", b.form).insertAdjacentHTML("beforeend", readLine("")); $(".rlist li:last-child input", b.form).focus(); }, sapGet, setLink, addLink: a => addLink(JSON.parse(a)), useLink: (a, b) => pinLink(a, JSON.parse(b.dataset.to)),
   linkOff: a => { if (S.pins[a]?.u && !confirm(`Remove the link “${S.pins[a].nm}”? You added it yourself, so it goes for good.`)) return; pinLink(a); }, jump: a => $("#" + a).scrollIntoView({ behavior: look.calm() ? "instant" : "smooth" }),
   ups: () => { sheet("Updates", "", '<div id="ups"></div>'); drawUps(); }, upClear,
-  back: a => { if (a === "ups") { S.me.cleared = (S.me.cleared || []).filter(k => !unclear.includes(k)); save("me"); toastEl.hidden = true; return $("#ups") && $("#sheet").open ? drawUps() : drawBell(); } const b = binned().find(x => x.id === a), open = $("#sheetTitle")?.textContent === "Bin" && $("#sheet").open; if (b) putBack(b); if (open) TOOL.bin(); },
+  back: a => { if (a === "allP") { for (const k of undoP) delete S.marks[k]; undoP = []; save("marks"); render(); toastEl.hidden = true; return; } if (a === "ups") { S.me.cleared = (S.me.cleared || []).filter(k => !unclear.includes(k)); save("me"); toastEl.hidden = true; return $("#ups") && $("#sheet").open ? drawUps() : drawBell(); } const b = binned().find(x => x.id === a), open = $("#sheetTitle")?.textContent === "Bin" && $("#sheet").open; if (b) putBack(b); if (open) TOOL.bin(); },
   purge: a => { const L = binned().filter(b => a === "all" || b.id === a); if (!L.length || !confirm(a === "all" ? `Remove ${pl(L.length, "item")} for good? You can't get them back.` : "Remove this for good? You can't get it back.")) return; for (const b of L) { outOfBin(b); if (b.v) S.hide.push("gone " + b.v); } save("bin", "hide"); render(); TOOL.bin(); },
   upAgain: async a => { try { await store({ do: "again", id: a }); toast("Trying again. Give it about 5 minutes."); } catch (e) { toast(e.message); } await loadUps(true); },
   upDrop: async a => { const s = sending.findIndex(x => x.id === a); if (!confirm("Remove this from the upload list? A file that's already in OneDrive stays there.")) return; try { if (!a.startsWith("new")) await store({ do: "drop", id: a }); if (s >= 0) sending.splice(s, 1); S.ups = S.ups.filter(u => u.id !== a); await put("ups"); } catch (e) { toast(e.message); } fileRows(); },
@@ -815,7 +822,7 @@ const DO = {
   reconnect: async () => { if (await S.dir.requestPermission({ mode: "read" }) === "granted") { await scan(); render(); if ($("#ups") && $("#sheet").open) drawUps(); } },
   syncNow: async () => { await sync(); if (view === "setup") render(); toast(syncErr ? "Couldn't sync: " + syncErr + "." : "Your devices match."); },
   syncStop: () => { if (!confirm("Stop syncing on this device? Nothing is deleted. Changes here stay here until you choose the sync file again.")) return; S.sync = { off: 1 }; put("sync"); render(); },
-  allP: () => { for (const x of getPlan().list) if (held(x) && !x.status) S.marks[x.key] = "P"; save("marks"); render(); },
+  allP: () => { undoP = getPlan().list.filter(x => held(x) && !x.status).map(x => x.key); for (const k of undoP) S.marks[k] = "P"; save("marks"); render(); toast(`Marked ${pl(undoP.length, "class", "classes")} as attended.`, "allP"); },
   settle: (k, btn) => { S.marks[k] = btn.dataset.n; save("marks"); render(); },
   clash: () => copy(`Dear Sir/Madam,\n\nMy attendance in the SAP report doesn't match the classes below. Could you please check them?\n\n${getPlan().list.filter(x => x.conflict).map(x => `- ${course(x.course).name}, ${short(x.date)}, ${t12(x.start)}: ${x.mark === "X" ? "this class wasn't held" : x.mark === "P" ? "I was present" : "I was absent"}; the report shows ${x.sap === "P" ? "present" : "absent"}`).join("\n")}\n\n${me().name}\n${me().roll}, SAP ID ${me().sap}`, "Message copied."),
   icsSave: () => download("classes.ics", P.ics(getPlan().list.filter(x => x.date >= today()), B().courses, me()), "text/calendar"),
@@ -828,9 +835,9 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-do]"
 document.addEventListener("submit", e => {
   const k = e.target.dataset.form; if (!k) return; e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
   if (k === "up") return void upload();
-  if (k === "fp") { const [n, t] = JSON.parse(f.r || '["",""]'); return void pinFile(e.target.dataset.p, { c: f.c, n, t }); }
+  if (k === "fp") { const r = readOf(f.c, f); return void (r ? pinFile(e.target.dataset.p, { c: f.c, ...r }) : toast("Type the new reading’s name.")); }
   if (k === "sess") return void saveSess(e.target.dataset.a, +e.target.dataset.n, new FormData(e.target).getAll("r"));
-  if (k === "lk") { const [n, t] = JSON.parse(f.r); return void pinLink(e.target.dataset.k, { c: f.c, n, t }); }
+  if (k === "lk") { const r = readOf(f.c, f); return void (r ? pinLink(e.target.dataset.k, { c: f.c, ...r }) : toast("Type the new reading’s name.")); }
   if (k === "newLink") { const a = JSON.parse(e.target.dataset.to), u = unwrap(f.u); if (!HTTPS.test(u)) return toast("That address should start with https://"); const key = P.linkKey({ link: u, name: a.t }), had = linkList().some(l => l.key === key && !l.own); return void pinLink(key, { ...a, ...(had ? {} : { u, nm: f.nm.trim() || a.t, at: new Date().toISOString() }) }); }
   if (k === "task") { S.tasks.push({ title: f.title.trim(), date: f.date }); save("tasks"); drawNext(); drawDay(); }
   if (k === "extra") { if (f.end <= f.start) return toast("The class has to end after it starts."); S.extras.push({ ...f, faculty: P.week(B(), me()).find(c => c.course === f.course)?.faculty || "" }); save("extras"); $("#sheet").close(); sel = tapeDay(f.date); render(); toast("Class added."); }
@@ -843,7 +850,7 @@ document.addEventListener("change", e => {
   if (e.target.matches("[data-look]")) { look.set({ [e.target.name]: e.target.value }); look.buzz(10); const x = $("#sample"); if (x) x.innerHTML = sample(); return; }
   const k = e.target.dataset.change, v = e.target.value; if (!k) return;
   if (k === "myDiv" || k === "myEl") { const p = me(); if (k === "myDiv") p.div = v; else if (v) p.el = v.split(" "); else delete p.el; S.me.who = uid(p); save("batch", "me"); render(); $(`[data-change=${k}]`).focus(); return; }
-  if (k === "weekOf") { weekOf = v; weekView(); } if (k === "pdiv") { pf.div = v; peopleRows(); } if (k === "pel") { pf.el = v; peopleRows(); } if (k === "fc") { ff.c = v; fileRows(); } if (k === "mcourse") TOOL.marks(v); if (k === "lkC") e.target.form.r.innerHTML = linkReadings(v);
+  if (k === "weekOf") { weekOf = v; weekView(); } if (k === "pdiv") { pf.div = v; peopleRows(); } if (k === "pel") { pf.el = v; peopleRows(); } if (k === "fc") { ff.c = v; fileRows(); } if (k === "mcourse") TOOL.marks(v); if (k === "lkC") { e.target.form.r.innerHTML = linkReadings(v); nrShow(e.target.form); } if (k === "rd") nrShow(e.target.form);
   if (k === "odWeb" || k === "mail") { if (v && !/^https:\/\//.test(v)) return toast("That address should start with https://"); S.me[k] = v.trim().replace(/\/+$/, ""); save("me"); toast("Saved."); }
   if (k === "min") { S.me.min = Math.min(100, Math.max(1, +v || 80)); save("me"); toast("Saved."); }
 });
