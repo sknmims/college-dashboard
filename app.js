@@ -80,11 +80,12 @@ const download = (name, text, type = "application/json") => { const a = Object.a
 /* ---------- files ---------- */
 const docName = p => p.split("/").at(-1).replace(/\.\w+$/, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim(), ext = p => /\.(\w+)$/.exec(p)?.[1].toLowerCase() || "";
 const docsFor = (cid, n) => docs.filter(d => d.course === cid && d.sessions.includes(n));
+const asDoc = d => { const cs = B()?.courses || [], pin = S.pins[P.pinKey(d.p)]?.c, c = pin === "-" ? null : cs.find(x => x.id === pin) || P.fileCourse(cs, d.p); return { ...d, course: c?.id || "", ...(c ? P.fileReads(c, d.p, S.pins) : { sessions: [], reads: [] }) }; };
 function useDocs(list) {
   const all = access !== "granted" && S.od.length ? [] : [...(list || [])], cs = B()?.courses || [], there = new Set(all.map(d => d.p.toLowerCase()));
   // Without the folder open here, OneDrive's own list is used in place of the PC's last one. With it, this adds what the PC hasn't listed yet: seen there by the flow (od), or sent from here (ups). A day is enough for an upload to show up by itself.
   for (const u of [...S.od, ...S.ups.filter(u => u.st === "done" && (access !== "granted" && !S.od.length || Date.now() - Date.parse(u.at) < 864e5))]) { const k = u.path.toLowerCase(); if (!there.has(k)) { there.add(k); all.push({ p: u.path, s: +u.size, t: Date.parse(u.at) }); } }
-  docs = all.map(d => { const pin = S.pins[P.pinKey(d.p)]?.c, c = pin === "-" ? null : cs.find(x => x.id === pin) || P.fileCourse(cs, d.p); return { ...d, course: c?.id || "", ...(c ? P.fileReads(c, d.p, S.pins) : { sessions: [], reads: [] }) }; });
+  docs = all.map(asDoc);
 }
 const FEED_DIR = "College dashboard", FEED_FILE = "mail-feed.json", SYNC_FILE = "College sync.json", COURSES_FILE = "College courses.json";
 const canDir = "showDirectoryPicker" in window, phone = /Android/i.test(navigator.userAgent);
@@ -381,12 +382,12 @@ const linkReadings = (c, n, t) => readOpt(["", ""], "Not one of the listed readi
 const subjects = () => mine().length ? mine() : B().courses;
 const subjectOpts = id => [...new Set([...subjects(), ...B().courses.filter(c => c.id === id)])].map(c => `<option value="${esc(c.id)}" ${c.id === id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
 // The same three things for a file in your folder: open it, say what it's for, or let College work it out again.
-function fileForm(d) {
+function fileForm(d, extra = "", open = true) {
   const pin = S.pins[P.pinKey(d.p)], c = d.course || (pin?.c === "-" ? "-" : ""), r = d.reads[0];
-  return `<form class="lkf" data-form="fp" data-p="${esc(d.p)}"><button type="button" class="btn main" data-do="doc" data-a="${esc(d.p)}">Open file</button>
+  return `<form class="lkf" data-form="fp" data-p="${esc(d.p)}">${open ? `<div class="row"><button type="button" class="btn main" data-do="doc" data-a="${esc(d.p)}">Open file</button>${S.sync?.secret ? `<button type="button" class="btn" data-do="replace" data-a="${esc(d.p)}">Replace file</button>` : ""}</div>` : ""}
   <label class="field">Subject<select name="c" data-change="lkC" required><option value="">Choose a subject</option>${subjectOpts(c)}<option value="-" ${c === "-" ? "selected" : ""}>General (no subject)</option></select></label>
   <label class="field">Reading<select name="r">${linkReadings(c, d.outline ? "co" : d.book ? "book" : r?.n, r?.t)}</select></label>
-  <div class="row"><button class="btn">Save</button>${pin ? `<button type="button" class="btn" data-do="fileAuto" data-a="${esc(d.p)}">Undo my choice</button>` : ""}</div></form>`;
+  <div class="row"><button class="btn">Save</button>${pin ? `<button type="button" class="btn" data-do="fileAuto" data-a="${esc(d.p)}">Undo my choice</button>` : ""}${extra}</div></form>`;
 }
 async function pinFile(p, v) {
   const was = $("#sheet").open; if (v) pinTo(p, v); else delete S.pins[P.pinKey(p)]; await save("pins"); useDocs(S.me.docs); render(); if (was) v && v.c !== "-" ? courseSheet(v.c, +v.n || undefined) : $("#sheet").close(); toast(v ? "Saved." : "College works it out from the name again.");
@@ -623,7 +624,8 @@ async function loadUps(force) {
 }
 function upRow(u) {
   const s = sending.find(x => x.id === u.id), n = u.path.split("/").at(-1), c = u.path.split("/").slice(0, -1).join(", "), say = s ? s.err ? s.err : `${s.id.startsWith("new") ? "Starting" : `Uploading, ${s.pct}% of ${(s.size / 1e6).toFixed(1)} MB`}. Keep this page open.` : u.st === "sent" ? `Uploaded. OneDrive gets it within about 5 minutes.${u.why ? " Trying again: " + u.why : ""}` : u.st === "failed" ? /^A different file/.test(u.why || "") ? u.why + " Rename yours, then add it again." : u.why || "OneDrive didn't take it." : "The upload didn't finish. Remove it and add the file again.";
-  return `<li class="fromMail"><div class="doc"><span class="r">${esc(ext(n))}</span><span><b>${esc(n)}</b><small>${esc(c)}</small><small>${esc(say)}</small>${u.st === "failed" && !/^A different file/.test(u.why || "") ? `<button class="btn" data-do="upAgain" data-a="${esc(u.id)}">Try again</button>` : ""}</span></div>${s && !s.err ? "" : `<button class="x" data-do="upDrop" data-a="${esc(u.id)}" aria-label="Remove ${esc(n)}">×</button>`}</li>`;
+  const k = "u " + u.id, more = (u.st === "failed" && !/^A different file/.test(u.why || "") ? `<button type="button" class="btn" data-do="upAgain" data-a="${esc(u.id)}">Try again</button>` : "") + (s && !s.err ? "" : `<button type="button" class="btn" data-do="upDrop" data-a="${esc(u.id)}">Remove</button>`);
+  return `<li class="fromMail"><details name="lk" data-k="${esc(k)}" ${ff.open === k ? "open" : ""}><summary class="doc"><span class="r">${esc(ext(n))}</span><span><b>${esc(n)}</b><small>${esc(c)}</small><small>${esc(say)}</small></span></summary>${fileForm(asDoc({ p: u.path }), more, false)}</details></li>`;
 }
 let adding = null;
 // With "pin" it only changes what a file already in the folder is for.
@@ -658,16 +660,25 @@ async function upload() {
     let name = fileName(f.name); const at = n => `${dir}/${n}`.toLowerCase(), taken = n => docs.find(d => d.p.toLowerCase() === at(n)) || S.ups.concat(sending).find(u => u.path.toLowerCase() === at(n) && u.st !== "done"), low = `/${name}`.toLowerCase(), was = [...docs, ...S.ups, ...sending].find(d => { const p = (d.p || d.path).toLowerCase(); return d.st !== "failed" && !d.err && p.startsWith(top.toLowerCase() + "/") && p.endsWith(low) && +(d.s ?? d.size) === f.size && (d.p || d.st !== "done" && d.st !== "new"); });
     if (was) { where = was.p || was.path; pinTo(where, a); had++; continue; } // the same file again, perhaps saved from your mail: just note what it's for
     for (let i = 2; taken(name); i++) name = fileName(f.name).replace(/(\.\w+)?$/, x => ` (${i})${x}`);
-    const job = { id: "new" + Math.random(), path: `${dir}/${name}`, size: f.size, pct: 0, st: "new" }; sending.push(job); const twice = b => store(b).catch(e => { if (e.lost) return store(b); throw e; }); // a lost request gets one more go
-    try {
-      if (view === "files") fileRows();
-      const { id, url } = await twice({ do: "new", path: job.path, size: f.size }); job.id = id; if (view === "files") fileRows();
-      await new Promise((yes, no) => { const x = new XMLHttpRequest(); let t; const wait = () => { clearTimeout(t); t = setTimeout(() => x.abort(), 6e4); }; x.open("PUT", url); x.setRequestHeader("content-type", "application/octet-stream"); x.upload.onprogress = e => { wait(); const p = Math.floor(e.loaded / e.total * 100); if (p !== job.pct) { job.pct = p; if (view === "files") fileRows(); } }; x.onload = () => x.status < 300 ? yes() : no(Error(`The store refused the file (${x.status}).`)); x.onerror = () => no(Error("The connection dropped. Remove this and add the file again.")); x.onabort = () => no(Error("The upload stopped moving for a minute. Remove this and add the file again.")); x.onloadend = () => clearTimeout(t); wait(); x.send(f); });
-      await twice({ do: "sent", id }); pinTo(job.path, a); sending.splice(sending.indexOf(job), 1);
-    } catch (e) { job.err = e.message; }
-    await loadUps(true); if (view === "files") fileRows();
+    if (await sendFile(f, `${dir}/${name}`)) pinTo(`${dir}/${name}`, a);
   }
   await save("pins"); useDocs(S.me.docs); if (view === "files") fileRows(); const bad = sending.filter(s => s.err).length; toast(bad ? "Some files didn't upload. See the Files page." : had === ok.length ? `Already there, in “${where.split("/").slice(0, -1).join("”, then “")}”. Nothing was uploaded twice.` : "Uploaded. OneDrive gets it within about 5 minutes.");
+}
+// replace: OneDrive's copy is overwritten, so its name and place in College stay the same
+async function sendFile(f, path, replace) {
+    const job = { id: "new" + Math.random(), path, size: f.size, pct: 0, st: "new" }; sending.push(job); const twice = b => store(b).catch(e => { if (e.lost) return store(b); throw e; }); // a lost request gets one more go
+    try {
+      if (view === "files") fileRows();
+      const { id, url } = await twice({ do: "new", path, size: f.size, ...(replace && { rep: true }) }); job.id = id; if (view === "files") fileRows();
+      await new Promise((yes, no) => { const x = new XMLHttpRequest(); let t; const wait = () => { clearTimeout(t); t = setTimeout(() => x.abort(), 6e4); }; x.open("PUT", url); x.setRequestHeader("content-type", "application/octet-stream"); x.upload.onprogress = e => { wait(); const p = Math.floor(e.loaded / e.total * 100); if (p !== job.pct) { job.pct = p; if (view === "files") fileRows(); } }; x.onload = () => x.status < 300 ? yes() : no(Error(`The store refused the file (${x.status}).`)); x.onerror = () => no(Error("The connection dropped. Remove this and add the file again.")); x.onabort = () => no(Error("The upload stopped moving for a minute. Remove this and add the file again.")); x.onloadend = () => clearTimeout(t); wait(); x.send(f); });
+      await twice({ do: "sent", id }); sending.splice(sending.indexOf(job), 1);
+    } catch (e) { job.err = e.message; }
+    await loadUps(true); if (view === "files") fileRows(); return !job.err;
+}
+async function replaceFile(p) {
+  const i = Object.assign(document.createElement("input"), { type: "file" }), f = await new Promise(r => { i.onchange = () => r(i.files[0]); i.click(); }); if (!f) return;
+  if (!f.size || f.size > MAXUP) return toast("This file can't be uploaded."); if (ext(f.name) !== ext(p) && !confirm(`This is a ${ext(f.name) || "different"} file. It will be saved as “${p.split("/").at(-1)}”. Go on?`)) return;
+  $("#sheet").close(); go("files"); toast((await sendFile(f, p, true)) ? "Sent. OneDrive's copy is replaced within about 5 minutes." : "It didn't upload. See the Files page.");
 }
 addEventListener("beforeunload", e => { if (sending.some(s => !s.err)) e.preventDefault(); });
 
@@ -787,7 +798,7 @@ const DO = {
   mark: (a, b) => mark(b, a), doc: a => openDoc(a), find, close: () => $("#sheet").close(), tool: (a, b) => TOOL[a](b.dataset.n), claude: () => TOOL.claude(),
   step: a => step(+a), finish, next: () => { if ($$("#view input[type=url]").some(i => !i.reportValidity())) return; S.step < 4 ? step(S.step + 1) : finish(); }, iAm: a => { S.me.who = a; save("me"); scrollTo(0, 0); render(); $("#view h1").focus({ preventScroll: true }); }, notMe: () => { delete S.me.who; save("me"); render(); $("#whoq")?.focus(); },
   course: (a, b) => morph(b.closest(".ticket,.mini"), () => courseSheet(a, b.dataset.n)), person: a => personSheet(a), sharePerson: a => sharePeople([a]), pickOn: () => { picking = true; drawPicks(); }, pickEnd: endPick, pickCopy: () => copy(cards([...picked]), copied(picked.size)), pickShare: () => sharePeople([...picked]), copy: a => copy(a, a.includes("@") ? `${pl(a.split("; ").length, "address", "addresses")} copied.` : "Copied."),
-  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => { const d = docs.find(x => x.p === a); if (d) sheet("What is this file for?", docName(a), fileForm(d)); }, fileAuto: a => pinFile(a, null),
+  addFiles: a => addFiles(a ? JSON.parse(a) : {}), setRead: a => { const d = docs.find(x => x.p === a); if (d) sheet("What is this file for?", docName(a), fileForm(d)); }, fileAuto: a => pinFile(a, null), replace: a => replaceFile(a),
   editSess: (a, b) => editSess(a, +b.dataset.n), sessReset: (a, b) => saveSess(a, +b.dataset.n, null), dropLine: (a, b) => b.closest("li").remove(), addLine: (a, b) => { $(".rlist", b.form).insertAdjacentHTML("beforeend", readLine("")); $(".rlist li:last-child input", b.form).focus(); }, sapGet, setLink, addLink: a => addLink(JSON.parse(a)), useLink: (a, b) => pinLink(a, JSON.parse(b.dataset.to)),
   linkOff: a => { if (S.pins[a]?.u && !confirm(`Remove the link “${S.pins[a].nm}”? You added it yourself, so it goes for good.`)) return; pinLink(a); }, jump: a => $("#" + a).scrollIntoView({ behavior: look.calm() ? "instant" : "smooth" }),
   ups: () => { sheet("Updates", "", '<div id="ups"></div>'); drawUps(); }, upClear,
@@ -817,7 +828,7 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-do]"
 document.addEventListener("submit", e => {
   const k = e.target.dataset.form; if (!k) return; e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
   if (k === "up") return void upload();
-  if (k === "fp") { const [n, t] = JSON.parse(f.r); return void pinFile(e.target.dataset.p, { c: f.c, n, t }); }
+  if (k === "fp") { const [n, t] = JSON.parse(f.r || '["",""]'); return void pinFile(e.target.dataset.p, { c: f.c, n, t }); }
   if (k === "sess") return void saveSess(e.target.dataset.a, +e.target.dataset.n, new FormData(e.target).getAll("r"));
   if (k === "lk") { const [n, t] = JSON.parse(f.r); return void pinLink(e.target.dataset.k, { c: f.c, n, t }); }
   if (k === "newLink") { const a = JSON.parse(e.target.dataset.to), u = unwrap(f.u); if (!HTTPS.test(u)) return toast("That address should start with https://"); const key = P.linkKey({ link: u, name: a.t }), had = linkList().some(l => l.key === key && !l.own); return void pinLink(key, { ...a, ...(had ? {} : { u, nm: f.nm.trim() || a.t, at: new Date().toISOString() }) }); }

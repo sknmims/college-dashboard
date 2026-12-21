@@ -14,7 +14,7 @@ Deno.serve(async req => {
   catch (e) { console.error(e); return no("The store had a problem. Try again.", 500); }
 });
 
-// The College app: new (get a link to upload to), sent (it's all there), list, again, drop
+// The College app: new (get a link to upload to; rep overwrites the file at that path), sent (it's all there), list, again, drop
 async function app(b: any) {
   if (!HEX.test(b?.i) || !await must(db.rpc("up_owner", { i: b.i, f: null }))) return no("This device isn't paired.", 403);
   const mine = (cols: string) => table().select(cols).eq("owner", b.i);
@@ -22,7 +22,7 @@ async function app(b: any) {
     if (!goodPath(b.path) || !Number.isSafeInteger(b.size) || b.size < 1 || b.size > MAX) return no("That file's name or size can't be used.");
     const waiting = await must(mine("path, st").in("st", ["new", "sent"])); if (waiting.length >= 15) return no("15 files are already waiting. Let those finish first.");
     if (waiting.some((u: any) => u.st === "sent" && u.path.toLowerCase() === b.path.toLowerCase())) return no("A file with this name is already on its way.");
-    const { id } = await must(table().insert({ owner: b.i, path: b.path, size: b.size }).select("id").single()); return json({ id, url: (await must(box.createSignedUploadUrl(id))).signedUrl });
+    const { id } = await must(table().insert({ owner: b.i, path: b.path, size: b.size, rep: b.rep === true }).select("id").single()); return json({ id, url: (await must(box.createSignedUploadUrl(id))).signedUrl });
   }
   if (b.do === "links") return json(await must(links().select("url, name, course, mail, at, seen").eq("owner", b.i).order("at", { ascending: false }).limit(500)));
   if (b.do === "files") return json(await must(files().select("path, size, at").eq("owner", b.i).order("path")));
@@ -69,5 +69,5 @@ async function flow(q: URLSearchParams) {
     const waiting = await must(table().select("*").eq("owner", owner).eq("st", "sent").order("at").limit(10));
     items = await Promise.all(waiting.map(async (u: any) => ({ ...u, url: (await box.createSignedUrl(u.id, 3600)).data?.signedUrl })));
   }
-  return new Response(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>College uploads</title><link>https://example.com/</link><description>Files waiting for OneDrive</description>${items.filter(u => u.url).map(u => `<item><guid isPermaLink="false">${xml(u.id)}</guid><title>${xml(u.path)}</title><link>${xml(u.url)}</link><description>${u.size}</description><pubDate>${new Date(u.at).toUTCString()}</pubDate></item>`).join("")}</channel></rss>`, { headers: { "content-type": "application/rss+xml; charset=utf-8", "cache-control": "no-store" } });
+  return new Response(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>College uploads</title><link>https://example.com/</link><description>Files waiting for OneDrive</description>${items.filter(u => u.url).map(u => `<item><guid isPermaLink="false">${xml(u.id)}</guid><title>${xml(u.path)}</title><link>${xml(u.url)}</link><description>${u.size}</description>${u.rep ? "<category>replace</category>" : ""}<pubDate>${new Date(u.at).toUTCString()}</pubDate></item>`).join("")}</channel></rss>`, { headers: { "content-type": "application/rss+xml; charset=utf-8", "cache-control": "no-store" } });
 }
