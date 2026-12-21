@@ -294,11 +294,12 @@ dialog #toast{position:fixed}
 .reads .lk button{border:0;min-width:34px;padding:0;color:inherit;flex:none}.lk svg{width:16px;height:16px;display:block;margin:auto}dialog .lk{color:var(--ink);border-color:var(--line)}dialog .reads .add{border:1.5px dashed var(--soft)}
 .reads .lk .go{padding:6px 4px 6px 10px;font-size:inherit;overflow-wrap:anywhere;min-width:0;flex:0 1 auto}.lk>button:not(.go){opacity:.75}.lk>button:hover{opacity:1}
 .more{display:flex}.more summary{list-style:none;cursor:pointer;display:grid;place-items:center;width:34px;height:34px;border:1.5px dashed var(--soft);border-radius:6px;font-size:1.125rem;font-weight:700}.more summary::-webkit-details-marker{display:none}.more[open]{flex-basis:100%}.more[open] summary{display:none}.more[open]::details-content{display:flex;gap:6px}
-.fromMail:has([open]){align-items:start}.fromMail:has([open]) .x{margin-top:8px}.fromMail details{min-width:0;interpolate-size:allow-keywords}.fromMail summary{cursor:pointer;list-style:none}.fromMail summary::-webkit-details-marker{display:none}
-.fromMail summary::after{content:"";width:8px;height:8px;border:solid var(--soft);border-width:0 2px 2px 0;rotate:45deg;transition:rotate .25s}.fromMail [open] summary::after{rotate:225deg}
+.fromMail details{min-width:0;interpolate-size:allow-keywords}.fromMail summary{cursor:pointer;list-style:none}.fromMail summary::-webkit-details-marker{display:none}
 .fromMail details::details-content{height:0;overflow:clip;transition:height .25s,content-visibility .25s allow-discrete}.fromMail details[open]::details-content{height:auto}
 .lkf{display:grid;gap:12px;justify-items:start;max-width:520px}.lkf .field,.lkf select{width:100%}.fromMail .lkf{padding:4px 16px 18px 78px}.lkp{grid-template-columns:minmax(0,1fr) auto auto}
 @media(max-width:700px){.rd{grid-template-columns:minmax(0,1fr)}.rd>small{padding-top:0}.fromMail .lkf{padding-left:16px}.lkp{grid-template-columns:auto 1fr;gap:8px}.lkp>span{grid-column:1/-1}.lkp .btn{justify-self:start}}
+.sh{display:flex;gap:8px;justify-content:space-between;align-items:flex-start}.sh .x{flex:none;width:34px;height:34px;margin:-4px -6px 0 0;opacity:.75}.sh .x:hover{opacity:1}.sh .x svg,.rlist .x svg{width:16px;height:16px;display:block;margin:auto}
+.rlist{display:grid;gap:6px}.rlist li{display:grid;grid-template-columns:minmax(0,1fr) 36px;gap:6px;align-items:center}.rlist input{width:100%}.upf>.add{justify-self:start}
 .doc small+small{display:block}.upf input[type=file]{padding-block:10px}
 .top .btn{white-space:nowrap;flex:none}.doc span .btn{margin-top:8px}#upl:empty{display:none}
 :is(#cBook,#cProj){scroll-margin-top:100px}:is(#cBook,#cProj)>h3{font:800 1.5rem/1.1 var(--big);font-stretch:80%;margin:0}:is(#cBook,#cProj) h4{margin:0}

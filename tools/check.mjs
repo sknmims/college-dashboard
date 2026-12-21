@@ -126,6 +126,10 @@ if (process.argv[2]) {
   const l = (name, pin) => { const r = P.linkReads(c, { name, link: "https://h.example/1" }, pin); return [r.sessions.join(), r.reads[0]?.t || ""]; }; // links find their reading too
   assert.deepEqual([l("Pre-read for Session 2 (4cf5)"), l("Roku 2021"), l("A/B list (77)"), l("Roku 2021", { c: "x", n: 2, t: "Strategy Maps" })], [["2", ""], ["1,3", "Case 1: Roku 2021"], ["", ""], ["2", "Strategy Maps"]]);
   assert.equal(P.linkKey({ link: "https://h.example/1", name: "a" }), P.linkKey({ link: "https://h.example/1", name: "b" })); assert.notEqual(P.linkKey({ link: "https://outlook.office365.com/owa/?x", name: "a" }), P.linkKey({ link: "https://outlook.office365.com/owa/?x", name: "b" }));
+  { const ed = { [P.readsKey(c, 2)]: { c: "x", r: ["Case: Zeta", "Strategy Maps"] } }; // readings you corrected replace that session's, and only that one
+    assert.deepEqual(P.readings(c, ed).filter(r => r.n !== 1).map(r => r.t), ["Case: Zeta", "Strategy Maps", "Case 1: Roku 2021"]); assert.deepEqual(P.fileReads(c, "S/Zeta case.pdf", ed).reads.map(r => r.t), ["Case: Zeta"]); }
+  assert.deepEqual(["Course Outlines/Strategy.pdf", "S/POMS Course Outline.pdf", "S/CF_CO_2026-27.pdf", "S/Final CO- Strategy.pdf", "S/Corporate finance.pdf", "S/Cooperation.pdf"].map(P.isOutline), [true, true, true, true, false, false]);
+  assert.equal(P.fileReads(c, "S/CF_CO_2026.pdf").outline, true); assert.equal(P.fileReads(c, "S/Roku-2021.pdf", { [P.pinKey("S/Roku-2021.pdf")]: { c: "x", n: "co", t: "" } }).outline, true); assert.equal(P.fileReads(c, "S/Course outline.pdf", { [P.pinKey("S/Course outline.pdf")]: { c: "x", n: 1, t: "Case 1: Roku 2021" } }).outline, undefined);
   assert.equal(P.fileCourse([c], "General/Strategy Basics.pdf"), null); assert.equal(P.fileCourse([c], "Strategy Basics/PPTs/a.ppt"), c);
   const { mergeAll } = await import("../lib/sync.js"), old = mergeAll({ bin: [{ id: "1" }], pins: { k: { c: "x" } } }, { bin: [{ id: "1" }], pins: { k: { c: "x" } } }, { tasks: [] }); assert.deepEqual([old.bin, old.pins], [[{ id: "1" }], { k: { c: "x" } }]); // an older copy of the app doesn't empty the bin
 }
