@@ -6,6 +6,7 @@ const cors = { "access-control-allow-origin": "*", "access-control-allow-headers
 const json = (x: unknown, status = 200) => Response.json(x, { status, headers: cors }), no = (why: string, status = 400) => json({ error: why }, status);
 const xml = (s: unknown) => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const goodPath = (p: unknown) => typeof p === "string" && p.length < 300 && /^[^/]+(\/[^/]+){1,2}$/.test(p) && !/["*:<>?\\|#%\x00-\x1f]|\.\.|^[\s.]|[\s.]$|[\s.]\/|\/[\s.]|\s\s/.test(p);
+const to64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, ""); // the key the list flow makes: path|size
 const un64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))); // URL-safe base64, as the flows send it
 const must = async (q: any) => { const { data, error } = await q; if (error) throw error; return data; };
 
@@ -43,7 +44,7 @@ async function app(b: any) {
   }
   if (b.do === "links") return json(await must(links().select("url, name, course, mail, at, seen").eq("owner", b.i).order("at", { ascending: false }).limit(500)));
   if (b.do === "files") return json(await must(files().select("path, size, at").eq("owner", b.i).order("path")));
-  if (b.do === "list") return json(await must(mine("id, path, size, st, why, at").order("at", { ascending: false }).limit(50)));
+  if (b.do === "list") return json(await must(mine("id, path, size, st, why, at, del, mv").order("at", { ascending: false }).limit(50)));
   if (!ID.test(b.id)) return no("Unknown file."); const u = await must(mine("*").eq("id", b.id).maybeSingle()); if (!u) return no("That file is gone.", 404);
   if (b.do === "sent" || b.do === "again") {
     if (u.st === "done") return json({ ok: true }); const o = (await must(box.list("", { search: u.id, limit: 1 })))[0]; if (o?.name !== u.id || o.metadata?.size !== u.size) return no("The file didn't arrive whole. Upload it again.");
@@ -83,7 +84,7 @@ async function flow(q: URLSearchParams) {
     await must(files().upsert({ owner, path, key: add, size: +size, at: new Date().toISOString() }));
   } else if (id) {
     const u = ID.test(id) && await must(table().select("*").eq("id", id).eq("owner", owner).eq("st", "sent").maybeSingle()), taken = q.get("why") === "taken";
-    if (u && q.get("ok") && q.get("size") === String(u.size)) { await must(table().update({ st: "done", why: null, at: new Date().toISOString() }).eq("id", u.id)); if (u.del) await must(files().delete().eq("owner", owner).eq("path", u.path)); else if (u.mv) await must(files().update({ path: u.mv }).eq("owner", owner).eq("path", u.path)); else await must(box.remove([u.id])); }
+    if (u && q.get("ok") && q.get("size") === String(u.size)) { await must(table().update({ st: "done", why: null, at: new Date().toISOString() }).eq("id", u.id)); if (u.del) await must(files().delete().eq("owner", owner).eq("path", u.path)); else if (u.mv) { await must(files().delete().eq("owner", owner).eq("path", u.mv)); await must(files().update({ path: u.mv, key: to64(u.mv + "|" + u.size) }).eq("owner", owner).eq("path", u.path)); } else await must(box.remove([u.id])); }
     else if (u) { const changed = q.get("why") === "changed", stop = taken || changed || u.tries >= 4; await must(table().update({ tries: u.tries + 1, why: changed ? `The file changed in OneDrive, so it wasn't ${u.mv ? "moved" : "deleted"}.` : taken ? "A different file with this name is already in that folder." : u.del ? "OneDrive didn't delete it." : u.mv ? "OneDrive didn't move it." : "OneDrive didn't take it.", st: stop ? "failed" : "sent" }).eq("id", u.id)); }
   } else {
     await must(links().delete().lt("at", ago(150)));
