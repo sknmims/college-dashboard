@@ -41,7 +41,7 @@ textarea{padding:10px 14px}input[type=range]{width:100%;accent-color:var(--ink)}
 .rail .last{margin-top:auto}
 main{padding:20px clamp(16px,3vw,44px) 80px;max-width:1400px;width:100%;justify-self:center}
 
-.top{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:8px}.top .row{flex:none;flex-wrap:nowrap}
+.top{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:8px}.top .row{flex:none;flex-wrap:nowrap}.top>.row{margin-left:auto}
 .find{display:flex;align-items:center;gap:10px;min-height:44px;width:min(340px,100%);padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--sheet);color:var(--soft);font-size:0.875rem;text-align:left}
 .find kbd{margin-left:auto;font:600 0.75rem var(--body,Manrope);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
 
