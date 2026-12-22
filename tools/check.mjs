@@ -150,7 +150,7 @@ if (process.argv[2]) {
   assert.deepEqual([kinds("todo", { mails: [m] }), kinds("todo", { mails: [{ ...m, due: "2026-12-15" }] }), kinds("todo", { mails: [{ ...m, act: false, loose: 2 }] }), kinds("news", { mails: [{ ...m, act: false }] })], [["mail"], [], ["sort"], ["mail"]]);
   assert.deepEqual(cleanFeed({ mails: [{ id: "1", title: "<b>", due: "soon", act: "yes", loose: -2, link: "javascript:1" }, {}, null] }).mails, [{ id: "1", title: "<b>", why: "", course: "", due: "", time: "", act: false, loose: 0, from: "", link: "", at: "" }]);
 }
-// The label a file shows: its folder's, the first four letters of a folder made by hand, or none at the top of a course
-assert.deepEqual(["A/Lectures/x.pptx", "A/readings/x.pdf", "A/Course docs/x.pdf", "A/x.pdf", "General/x.pdf", "A/PPTs/x.ppt"].map(p => labelOf(p)), ["LEC", "READ", "COUR", "", "GEN", "PPTS"]);
-assert.equal(labelOf("A/Stevenson.pdf", true), "BOOK");
+// The mark a file shows: its folder, the first four letters of a folder made by hand, or none at the top of a course
+assert.deepEqual(["A/Lectures/x.pptx", "A/readings/x.pdf", "A/Course docs/x.pdf", "A/x.pdf", "General/x.pdf", "A/PPTs/x.ppt"].map(p => labelOf(p)), ["Lectures", "Readings", "COUR", "", "General", "PPTS"]);
+assert.equal(labelOf("A/Stevenson.pdf", true), "Textbook");
 console.log("All checks passed");
