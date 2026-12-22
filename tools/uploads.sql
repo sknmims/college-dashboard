@@ -13,3 +13,6 @@ alter table public.files enable row level security; revoke all on public.files f
 -- Links in mail that the link flow can't save (Harvard, Google, Dropbox, folders), so College lists them under their course with the PC off. Address, shown name, course, the mail's subject and date.
 create table public.links (owner text not null references private.sync(id) on delete cascade, url text not null, name text not null, course text not null default '', mail text not null default '', at timestamptz not null, seen timestamptz not null default now(), primary key (owner, url));
 alter table public.links enable row level security; revoke all on public.links from anon, authenticated; -- no policies: only the function gets in
+alter table public.uploads add column del boolean not null default false; -- a delete request from College: the flow deletes the OneDrive file instead of saving one
+
+alter table public.uploads add column mv text;

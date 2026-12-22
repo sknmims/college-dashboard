@@ -1,6 +1,7 @@
 <#
 Keeps two folders the same, such as your trimester folder and its copy in OneDrive.
-The newer file wins, nothing is ever deleted, and any file about to be replaced is backed up first.
+The newer file wins and any file about to be replaced is backed up first. Nothing is deleted, except a file you delete
+in the College dashboard: the OneDrive flow leaves a note in "College dashboard\Deleted", and the PC's copy goes too, backed up first.
 
   .\sync.ps1 -WhatIf      show what would happen
   .\sync.ps1              sync now
@@ -32,7 +33,46 @@ if ($Schedule) {
 
 $skip = '^(desktop\.ini|thumbs\.db|\.ds_store|~\$.*|~.*\.tmp|.*\.(tmp|partial|crdownload))$'
 function Get-Map($root) { $m = @{}; Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.Name -notmatch $skip } | ForEach-Object { $m[$_.FullName.Substring($root.Length + 1)] = $_ }; $m }
-$a = Get-Map $Local; $b = Get-Map $Cloud; $stamp = Get-Date -Format 'yyyy-MM-dd HHmmss'; $log = @(); $n = @{ new = 0; updated = 0; failed = 0 }
+$stamp = Get-Date -Format 'yyyy-MM-dd HHmmss'; $log = @(); $n = @{ new = 0; updated = 0; failed = 0 }
+# College's notes: a path in them stays inside the folders, and a file they take goes to the backup first.
+$bad = { param($p) -not $p -or $p -match '(^|\\)\.\.?(\\|$)|^\\|:' -or $p -like 'College dashboard\*' }
+function Remove-Backed($file, $kind, $side, $rel) { $keep = Join-Path $Store "sync-backup\$stamp\$kind\$side\$rel"; [void][IO.Directory]::CreateDirectory((Split-Path $keep)); [IO.File]::Copy($file, $keep, $true); [IO.File]::Delete($file) }
+# Deletes from College. Each note says "path|size". A copy goes only at that size, so a file changed since stays. Then the note goes from both sides.
+$notes = Join-Path $Cloud 'College dashboard\Deleted'
+if (Test-Path -LiteralPath $notes) {
+  foreach ($note in Get-ChildItem -LiteralPath $notes -File -Filter *.txt) {
+    $rel, $size = (Get-Content -LiteralPath $note.FullName -Raw -Encoding UTF8).Trim() -split '\|', 2; $rel = $rel -replace '/', '\'
+    if ((& $bad $rel) -or $size -notmatch '^\d+$') { $log += "bad note  $($note.Name)"; continue }
+    foreach ($side in @(@($Local, 'PC'), @($Cloud, 'OneDrive'))) {
+      $x = Get-Item -LiteralPath (Join-Path $side[0] $rel) -Force -ErrorAction SilentlyContinue
+      if (-not $x -or $x.PSIsContainer -or $x.Length -ne [long]$size -or -not $PSCmdlet.ShouldProcess("$rel ($($side[1]))", 'Delete')) { continue }
+      try { Remove-Backed $x.FullName 'deleted' $side[1] $rel; $log += "deleted   $rel ($($side[1]))" }
+      catch { $n.failed++; $log += "failed    ${rel}: $($_.Exception.GetBaseException().Message)" }
+    }
+    if ($PSCmdlet.ShouldProcess($note.Name, 'Remove note')) { foreach ($r in $Local, $Cloud) { Remove-Item -LiteralPath (Join-Path $r "College dashboard\Deleted\$($note.Name)") -Force -ErrorAction SilentlyContinue } }
+  }
+}
+# Moves from College. Each note says "from|to|size". OneDrive has moved its copy already; the PC's copy follows at that size, so the old one isn't copied back. Then the note goes.
+$moves = Join-Path $Cloud 'College dashboard\Moved'
+if (Test-Path -LiteralPath $moves) {
+  foreach ($note in Get-ChildItem -LiteralPath $moves -File -Filter *.txt) {
+    $from, $to, $size = (Get-Content -LiteralPath $note.FullName -Raw -Encoding UTF8).Trim() -split '\|', 3; $from = $from -replace '/', '\'; $to = $to -replace '/', '\'
+    if ((& $bad $from) -or (& $bad $to) -or $size -notmatch '^\d+$' -or ($from -split '\\')[0] -ne ($to -split '\\')[0]) { $log += "bad note  $($note.Name)"; continue }
+    if (-not (Test-Path -LiteralPath (Join-Path $Cloud $to))) { continue } # OneDrive hasn't brought the move down yet: the note waits for the next run
+    $hold = $false
+    foreach ($side in @(@($Local, 'PC'), @($Cloud, 'OneDrive'))) {
+      $x = Get-Item -LiteralPath (Join-Path $side[0] $from) -Force -ErrorAction SilentlyContinue; $dest = Join-Path $side[0] $to; $d = Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+      if (-not $x -or $x.PSIsContainer -or $x.Length -ne [long]$size) { continue }
+      try {
+        if (-not $d) { if ($side[1] -eq 'PC' -and $PSCmdlet.ShouldProcess("$from -> $to (PC)", 'Move')) { [void][IO.Directory]::CreateDirectory((Split-Path $dest)); [IO.File]::Move($x.FullName, $dest); $log += "moved     $from -> $to (PC)" } }
+        # a sync ran between OneDrive's move and its note, so the old copy came back: it goes, backed up first
+        elseif ($d.Length -eq [long]$size -and $PSCmdlet.ShouldProcess("$from ($($side[1]))", 'Remove old copy')) { Remove-Backed $x.FullName 'moved' $side[1] $from; $log += "old copy  $from ($($side[1]))" }
+      } catch { $n.failed++; $hold = $true; $log += "failed    ${from}: $($_.Exception.GetBaseException().Message)" }
+    }
+    if (-not $hold -and $PSCmdlet.ShouldProcess($note.Name, 'Remove note')) { foreach ($r in $Local, $Cloud) { Remove-Item -LiteralPath (Join-Path $r "College dashboard\Moved\$($note.Name)") -Force -ErrorAction SilentlyContinue } }
+  }
+}
+$a = Get-Map $Local; $b = Get-Map $Cloud
 
 foreach ($rel in (@($a.Keys) + @($b.Keys | Where-Object { -not $a.ContainsKey($_) }) | Sort-Object)) {
   $x = $a[$rel]; $y = $b[$rel]

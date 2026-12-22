@@ -307,3 +307,6 @@ dialog #toast{position:fixed}
 .sh .x{width:auto;display:inline-flex;align-items:center;gap:4px;padding:0 8px;font-size:.8125rem;font-weight:700;opacity:1}
 .void{border-color:transparent;background:var(--well);opacity:.5}
 @media(max-width:700px){.tape{--size:min(96px,26vw)}.tape .dots{bottom:-52px}.tape ol{height:calc(var(--size)*.86 + 46px)}}
+/* File and link panel: actions in one line, then subject, session and reading side by side */
+.lkf{max-width:680px}.lkf .acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%}.lkf .pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;width:100%}
+.btn.quiet{border-color:transparent;background:none;color:var(--soft)}.btn.quiet:hover{color:var(--ink);background:var(--well)}.btn.del{margin-left:auto;color:var(--red)}
