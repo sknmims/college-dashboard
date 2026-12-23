@@ -1,7 +1,7 @@
 // node tools/check.mjs [SAP attendance .pdf]
 import assert from "assert"; import fs from "fs";
 import { times, parseAttendance, parseTimetable, mergePeople, readFile, findCourse, cleanFeed } from "../lib/parse.js";
-import { term, attendance, freeSlots, target, fileSessions, week, ics, fromFeed } from "../lib/plan.js";
+import { term, follow, moveDue, attendance, freeSlots, target, fileSessions, week, ics, fromFeed } from "../lib/plan.js";
 import * as P from "../lib/plan.js";
 import { labelOf } from "../lib/folders.js";
 
@@ -153,4 +153,19 @@ if (process.argv[2]) {
 // The mark a file shows: its folder, the first four letters of a folder made by hand, or none at the top of a course
 assert.deepEqual(["A/Lectures/x.pptx", "A/readings/x.pdf", "A/Course docs/x.pdf", "A/x.pdf", "General/x.pdf", "A/PPTs/x.ppt"].map(p => labelOf(p)), ["Lectures", "Readings", "COUR", "", "General", "PPTS"]);
 assert.equal(labelOf("A/Stevenson.pdf", true), "Textbook");
+// What each class teaches: the outline's order by default; "still on 2" makes the next class carry on with 2, then 3 after it
+{ const cls = d => ({ course: "a", key: d, status: "" }), ks = m => follow(["1", "2", "3", "4", "5"].map(cls), m).map(x => [x.k, x.cont]);
+  assert.deepEqual(ks({}), [[1, false], [2, false], [3, false], [4, false], [5, false]]);
+  assert.deepEqual(ks({ "2|cov": "2~" }), [[1, false], [2, false], [2, true], [3, false], [4, false]]);
+  assert.deepEqual(ks({ "2|cov": "2~", "3|cov": "4" }), [[1, false], [2, false], [4, false], [5, false], [6, false]]); }
+{ const cls = (d, ses) => ({ course: "a", key: d, status: "", n: +d, ses }), run = (m, xs) => follow(xs, m).map(x => [x.k, x.moved, x.plan]);
+  assert.deepEqual(run({ "2|cov": "2~" }, ["1", "2", "3"].map(d => cls(d))), [[1, false, 1], [2, false, 2], [2, true, 2]]); // the class after it shows a change
+  assert.deepEqual(run({}, [cls("1"), cls("2", "4"), cls("3")]), [[1, false, 1], [4, false, 2], [5, true, 5]]); // an added class that covers session 4
+  assert.deepEqual(run({ "2|cov": "3" }, [cls("1"), cls("2", "4"), cls("3")]), [[1, false, 1], [3, false, 2], [4, true, 4]]); } // the pencil wins over the added class's own
+// A deadline you moved keeps its new date only while the source still has the old one
+{ const xs = () => [{ edit: "due:a:Quiz", date: "2027-01-10" }, { edit: "feed:k", date: "" }, { edit: "task:0", date: "2027-01-05" }];
+  const moved = { "due:a:Quiz": { from: "2027-01-10", date: "2027-01-14", start: "10:00" }, "feed:k": { from: "", date: "2027-01-20" }, "task:0": { from: "2027-01-05", date: "2027-02-01" } };
+  assert.deepEqual(moveDue(xs(), moved).map(x => [x.date, x.was, x.start]), [["2027-01-14", "2027-01-10", "10:00"], ["2027-01-20", "", undefined], ["2027-01-05", undefined, undefined]]);
+  assert.equal(moveDue([{ edit: "feed:k", date: "2027-01-25" }], moved)[0].date, "2027-01-25"); // mail gave a new date: it wins
+  assert.equal(moveDue([{ edit: "due:a:Quiz", date: "2027-01-12" }], moved)[0].date, "2027-01-14"); } // an added class shifted the outline date: your move stays
 console.log("All checks passed");

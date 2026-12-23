@@ -13,6 +13,7 @@ The rules College, Mail, the flows and the store all follow. A change that break
 7. **Nothing lost.** Anything that removes or moves asks once, can be undone, and keeps a copy (recycle bin, backup, Hidden).
 8. **Anyone could set it up.** Nothing about one person is built in: their data comes from their own files and store. Setup works from the README alone.
 9. **Private by default.** Repositories are public: no names, IDs, addresses, keys, course short names or links to private pages in them. Real data stays in the device, the store (locked) or a git-ignored folder.
+10. **The plan is the default; exceptions are a quiet edit.** The apps assume what the outline and timetable say. When real life differs (a class runs over, a session is skipped), you correct it with a small control that's there when you look for it, not a prompt that asks every time. A correction only changes your own view: anything official (deadlines, tests) keeps to the outline.
 
 ## 2. Folders
 
@@ -80,3 +81,4 @@ One place in each app, the same look in both, for everything the apps weren't su
 
 - 22 Dec 2026: first version, folders and screens.
 - 22 Dec 2026: rewritten for the whole product after the strategy session: principles, Needs you, the word table, checks.
+- 23 Dec 2026: principle 10, the plan is the default (from "what a class covered").
